@@ -12,13 +12,16 @@ dependencies:
   cupertino_icons: ^1.0.6
   uuid: ^4.5.3
   firebase_core: ^4.11.0
+  cloud_functions: ^6.0.5
   cloud_firestore: ^6.6.0
   firebase_auth: ^6.5.3
   firebase_storage: ^13.4.3
   
   # Tambahan library untuk import Excel (Web Admin)
   file_picker: ^11.0.2
-  excel: ^4.0.6
+  archive: ^3.6.1
+  crypto: ^3.0.7
+  xml: ^6.6.1
   url_launcher: ^6.3.2
 
 dev_dependencies:
@@ -32,3 +35,4 @@ flutter:
   # Pendaftaran folder assets gambar kamu
   assets:
     - assets/images/
+    - assets/templates/

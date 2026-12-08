@@ -1,0 +1,792 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function profilePath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function classSettingsPath() {
+      return /databases/$(database)/documents/class_settings/app;
+    }
+
+    function currentProfile() {
+      return get(profilePath(request.auth.uid)).data;
+    }
+
+    function activeClassId() {
+      return get(classSettingsPath()).data.get('class_id', 'app');
+    }
+
+    function activeClassCode() {
+      return get(classSettingsPath()).data.get('active_code', '');
+    }
+
+    function isActiveMember(data) {
+      return get(classSettingsPath()).data.get('active', true) != false &&
+        activeClassCode().size() > 0 &&
+        data.get('is_aktif', true) != false &&
+        data.class_id == activeClassId() &&
+        data.class_code == activeClassCode();
+    }
+
+    function isAllowedToManageUjian() {
+      return isSignedIn() &&
+        currentProfile().get('is_aktif', true) != false &&
+        (
+          currentProfile().role == 'dosen' ||
+          currentProfile().role == 'aslab' &&
+          isActiveMember(currentProfile())
+        );
+    }
+
+    function isAllowedToReadModul() {
+      return isSignedIn() &&
+        currentProfile().role in ['mahasiswa', 'dosen', 'aslab'] &&
+        currentProfile().get('is_aktif', true) != false &&
+        (
+          currentProfile().role == 'dosen' ||
+          isActiveMember(currentProfile())
+        );
+    }
+
+    function isAllowedToManageModul() {
+      return isSignedIn() &&
+        currentProfile().get('is_aktif', true) != false &&
+        (
+          currentProfile().role == 'dosen' ||
+          currentProfile().role == 'aslab' &&
+          isActiveMember(currentProfile())
+        );
+    }
+
+    function isDosen() {
+      return isSignedIn() &&
+        currentProfile().role == 'dosen' &&
+        currentProfile().get('is_aktif', true) != false;
+    }
+
+    function isReviewerForClass(classId, classCode) {
+      return isAllowedToManageUjian() &&
+        activeClassId() == classId &&
+        activeClassCode() == classCode &&
+        (
+          currentProfile().role == 'dosen' ||
+          currentProfile().class_id == classId &&
+          currentProfile().class_code == classCode
+        );
+    }
+
+    function isArchivedClass(classId, classCode) {
+      return isDosen() &&
+        exists(/databases/$(database)/documents/class_archives/$(classId)) &&
+        get(
+          /databases/$(database)/documents/class_archives/$(classId)
+        ).data.class_code == classCode;
+    }
+
+    function canReadClass(classId, classCode) {
+      return isReviewerForClass(classId, classCode) ||
+        isArchivedClass(classId, classCode);
+    }
+
+    function changesActiveRole(userId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isDosen() &&
+        isReviewerForClass(resource.data.class_id, resource.data.class_code) &&
+        resource.data.get('is_aktif', true) != false &&
+        changed.hasOnly(['role']) &&
+        resource.data.role in ['mahasiswa', 'aslab'] &&
+        request.resource.data.role in ['mahasiswa', 'aslab'];
+    }
+
+    function selfDowngradesAslab(userId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isSignedIn() &&
+        request.auth.uid == userId &&
+        resource.data.role == 'aslab' &&
+        resource.data.get('is_aktif', true) != false &&
+        isActiveMember(resource.data) &&
+        changed.hasOnly(['role']) &&
+        request.resource.data.role == 'mahasiswa' &&
+        request.resource.data.class_id == resource.data.class_id &&
+        request.resource.data.class_code == resource.data.class_code;
+    }
+
+    function deactivatesAslab() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isDosen() &&
+        isReviewerForClass(resource.data.class_id, resource.data.class_code) &&
+        resource.data.role == 'aslab' &&
+        resource.data.get('is_aktif', true) != false &&
+        changed.hasOnly(['is_aktif', 'deactivated_at', 'deactivated_by']) &&
+        request.resource.data.is_aktif == false &&
+        request.resource.data.deactivated_by == request.auth.uid &&
+        request.resource.data.deactivated_at == request.time;
+    }
+
+    function reactivatesDisabledAslab(userId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isDosen() &&
+        isReviewerForClass(resource.data.class_id, resource.data.class_code) &&
+        resource.data.role == 'aslab' &&
+        resource.data.get('is_aktif', true) == false &&
+        changed.hasOnly([
+          'uid',
+          'nama',
+          'npm',
+          'nip',
+          'email',
+          'is_aktif',
+          'deactivated_at',
+          'deactivated_by'
+        ]) &&
+        request.resource.data.uid == userId &&
+        request.resource.data.role == 'aslab' &&
+        request.resource.data.is_aktif == true &&
+        request.resource.data.class_id == resource.data.class_id &&
+        request.resource.data.class_code == resource.data.class_code;
+    }
+
+    function reactivationFields() {
+      return [
+        'uid',
+        'nama',
+        'npm',
+        'nip',
+        'email',
+        'role',
+        'class_id',
+        'class_code',
+        'is_aktif',
+        'waktu_daftar',
+        'periode_mulai',
+        'nilai_pretest',
+        'status_pretest',
+        'waktu_pretest',
+        'durasi_pretest',
+        'jawaban_pretest',
+        'waktu_mulai_pretest',
+        'jumlah_soal_pretest',
+        'id_soal_pretest',
+        'durasi_ujian_pretest',
+        'jumlah_soal_ujian_pretest',
+        'id_soal_ujian_pretest',
+        'nilai_posttest',
+        'status_posttest',
+        'waktu_posttest',
+        'waktu_kirim_posttest',
+        'waktu_penilaian_posttest',
+        'durasi_posttest',
+        'jawaban_posttest',
+        'hasil_penilaian_posttest',
+        'waktu_mulai_posttest',
+        'jumlah_soal_posttest',
+        'id_soal_posttest',
+        'durasi_ujian_posttest',
+        'jumlah_soal_ujian_posttest',
+        'id_soal_ujian_posttest',
+        'nilai_postest',
+        'status_postest'
+      ];
+    }
+
+    function clearsAcademicProgress(data) {
+      return data.status_pretest == 'BELUM DIAMBIL' &&
+        data.status_posttest == 'BELUM DIAMBIL' &&
+        data.status_postest == 'BELUM DIAMBIL' &&
+        !data.keys().hasAny([
+          'nilai_pretest',
+          'waktu_pretest',
+          'durasi_pretest',
+          'jawaban_pretest',
+          'waktu_mulai_pretest',
+          'jumlah_soal_pretest',
+          'id_soal_pretest',
+          'durasi_ujian_pretest',
+          'jumlah_soal_ujian_pretest',
+          'id_soal_ujian_pretest',
+          'nilai_posttest',
+          'waktu_posttest',
+          'waktu_kirim_posttest',
+          'waktu_penilaian_posttest',
+          'durasi_posttest',
+          'jawaban_posttest',
+          'hasil_penilaian_posttest',
+          'waktu_mulai_posttest',
+          'jumlah_soal_posttest',
+          'id_soal_posttest',
+          'durasi_ujian_posttest',
+          'jumlah_soal_ujian_posttest',
+          'id_soal_ujian_posttest',
+          'nilai_postest'
+        ]);
+    }
+
+    function preservesRekapSnapshot(userId) {
+      let pretestPath = /databases/$(database)/documents/rekap_pretest/$(userId);
+      let posttestPath = /databases/$(database)/documents/rekap_postest/$(userId);
+      return (
+          exists(pretestPath) &&
+          request.resource.data.get('rekap_pretest', null) ==
+            get(pretestPath).data ||
+          !exists(pretestPath) &&
+          !request.resource.data.keys().hasAny(['rekap_pretest'])
+        ) &&
+        (
+          exists(posttestPath) &&
+          request.resource.data.get('rekap_postest', null) ==
+            get(posttestPath).data ||
+          !exists(posttestPath) &&
+          !request.resource.data.keys().hasAny(['rekap_postest'])
+        );
+    }
+
+    function reactivatesAslab(userId) {
+      let oldClassId = resource.data.get('class_id', 'app');
+      let newClassId = activeClassId();
+      let archivePath = /databases/$(database)/documents/class_archives/$(oldClassId);
+      let memberPath = /databases/$(database)/documents/class_archives/$(oldClassId)/members/$(userId);
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isDosen() &&
+        changed.hasOnly(reactivationFields()) &&
+        resource.data.role in ['mahasiswa', 'aslab'] &&
+        request.resource.data.role == 'aslab' &&
+        request.resource.data.is_aktif == true &&
+        request.resource.data.class_id == newClassId &&
+        request.resource.data.class_code == activeClassCode() &&
+        request.resource.data.uid == userId &&
+        request.resource.data.nama is string &&
+        request.resource.data.npm is string &&
+        request.resource.data.email is string &&
+        request.resource.data.periode_mulai == request.time &&
+        clearsAcademicProgress(request.resource.data) &&
+        oldClassId != newClassId &&
+        exists(archivePath) &&
+        get(archivePath).data.class_code == resource.data.class_code &&
+        existsAfter(memberPath) &&
+        getAfter(memberPath).data.profile.class_id == oldClassId &&
+        getAfter(memberPath).data.profile.class_code == resource.data.class_code &&
+        getAfter(memberPath).data.profile.role == resource.data.role;
+    }
+
+    function reactivatesStudent(userId) {
+      let oldClassId = resource.data.get('class_id', 'app');
+      let archivePath = /databases/$(database)/documents/class_archives/$(oldClassId);
+      let memberPath = /databases/$(database)/documents/class_archives/$(oldClassId)/members/$(userId);
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isSignedIn() &&
+        request.auth.uid == userId &&
+        changed.hasOnly(reactivationFields()) &&
+        resource.data.role in ['mahasiswa', 'aslab'] &&
+        request.resource.data.role == 'mahasiswa' &&
+        request.resource.data.is_aktif == true &&
+        request.resource.data.class_id == activeClassId() &&
+        request.resource.data.class_code == activeClassCode() &&
+        request.resource.data.uid == userId &&
+        request.resource.data.nama is string &&
+        request.resource.data.npm is string &&
+        request.resource.data.email is string &&
+        request.resource.data.periode_mulai == request.time &&
+        clearsAcademicProgress(request.resource.data) &&
+        oldClassId != activeClassId() &&
+        exists(archivePath) &&
+        get(archivePath).data.class_code == resource.data.class_code &&
+        existsAfter(memberPath) &&
+        getAfter(memberPath).data.profile.class_id == oldClassId &&
+        getAfter(memberPath).data.profile.class_code == resource.data.class_code &&
+        getAfter(memberPath).data.profile.role == resource.data.role;
+    }
+
+    function canArchiveHistoryRecord(userId, classId, collectionName, recordId) {
+      let profilePath = /databases/$(database)/documents/users/$(userId);
+      let sourcePath = /databases/$(database)/documents/users/$(userId)/$(collectionName)/$(recordId);
+      let archivePath = /databases/$(database)/documents/class_archives/$(classId);
+      return (isDosen() || isSignedIn() && request.auth.uid == userId) &&
+        exists(profilePath) &&
+        exists(sourcePath) &&
+        exists(archivePath) &&
+        get(profilePath).data.class_id == classId &&
+        get(profilePath).data.class_code == get(archivePath).data.class_code &&
+        request.resource.data == get(sourcePath).data;
+    }
+
+    function canDeleteArchivedRekap(userId, archiveField) {
+      let profilePath = /databases/$(database)/documents/users/$(userId);
+      let oldProfile = get(profilePath).data;
+      let newProfile = getAfter(profilePath).data;
+      let oldClassId = oldProfile.get('class_id', 'app');
+      let archivePath = /databases/$(database)/documents/class_archives/$(oldClassId);
+      let memberPath = /databases/$(database)/documents/class_archives/$(oldClassId)/members/$(userId);
+      return (request.auth.uid == userId || isDosen()) &&
+        oldProfile.role in ['mahasiswa', 'aslab'] &&
+        oldClassId != activeClassId() &&
+        newProfile.class_id == activeClassId() &&
+        newProfile.class_code == activeClassCode() &&
+        newProfile.role in ['mahasiswa', 'aslab'] &&
+        newProfile.get('is_aktif', true) == true &&
+        newProfile.periode_mulai == request.time &&
+        clearsAcademicProgress(newProfile) &&
+        exists(archivePath) &&
+        get(archivePath).data.class_code == oldProfile.class_code &&
+        existsAfter(memberPath) &&
+        getAfter(memberPath).data.profile == oldProfile &&
+        getAfter(memberPath).data.get(archiveField, null) == resource.data;
+    }
+
+    function archivesClassOnRollover(classId, classCode, nextClassId, nextCode) {
+      let archivePath = /databases/$(database)/documents/class_archives/$(classId);
+      return existsAfter(archivePath) &&
+        getAfter(archivePath).data.class_id == classId &&
+        getAfter(archivePath).data.class_code == classCode &&
+        getAfter(archivePath).data.next_class_id == nextClassId &&
+        getAfter(archivePath).data.next_class_code == nextCode &&
+        getAfter(archivePath).data.archived_by == request.auth.uid;
+    }
+
+    function rollsOverClassSettings() {
+      let oldClassId = resource.data.get('class_id', 'app');
+      let oldCode = resource.data.get('active_code', '');
+      let newClassId = request.resource.data.get('class_id', 'app');
+      let newCode = request.resource.data.get('active_code', '');
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isDosen() &&
+        changed.hasAll(['class_id', 'active_code']) &&
+        newClassId != oldClassId &&
+        !exists(/databases/$(database)/documents/class_archives/$(newClassId)) &&
+        newCode.matches('^[A-Za-z0-9_-]{3,32}$') &&
+        (oldCode == '' || newCode != oldCode) &&
+        getAfter(
+          /databases/$(database)/documents/bank_soal/kontrol_pretest
+        ).data.is_aktif == false &&
+        getAfter(
+          /databases/$(database)/documents/bank_soal/kontrol_posttest
+        ).data.is_aktif == false &&
+        (
+          oldCode == '' ||
+          archivesClassOnRollover(
+            oldClassId,
+            oldCode,
+            newClassId,
+            newCode
+          )
+        );
+    }
+
+    function isPosttestOpen() {
+      return get(
+        /databases/$(database)/documents/bank_soal/kontrol_posttest
+      ).data.is_aktif == true;
+    }
+
+    function isFinalPosttest(data) {
+      return data.get('status_posttest', '') == 'SELESAI' &&
+        data.get('nilai_posttest', null) is number;
+    }
+
+    function onlyOwnProgressFields() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        'nilai_pretest',
+        'status_pretest',
+        'waktu_pretest',
+        'durasi_pretest',
+        'waktu_mulai_pretest',
+        'waktu_mulai_posttest',
+        'jawaban_posttest',
+        'status_posttest',
+        'nilai_posttest',
+        'waktu_posttest',
+        'waktu_kirim_posttest',
+        'durasi_posttest',
+        'nilai_postest',
+        'status_postest',
+        'jumlah_soal_pretest',
+        'id_soal_pretest',
+        'durasi_ujian_pretest',
+        'jumlah_soal_ujian_pretest',
+        'id_soal_ujian_pretest',
+        'jumlah_soal_posttest',
+        'id_soal_posttest',
+        'durasi_ujian_posttest',
+        'jumlah_soal_ujian_posttest',
+        'id_soal_ujian_posttest'
+      ]) &&
+        request.resource.data.role == resource.data.role &&
+        request.resource.data.class_id == resource.data.class_id &&
+        request.resource.data.class_code == resource.data.class_code &&
+        isActiveMember(resource.data);
+    }
+
+    function initializesPosttestStatus(changed) {
+      return changed.hasAny(['status_posttest']) &&
+        !resource.data.keys().hasAny(['status_posttest']) &&
+        request.resource.data.status_posttest == 'BELUM DIAMBIL' &&
+        !request.resource.data.keys().hasAny([
+          'jawaban_posttest',
+          'hasil_penilaian_posttest'
+        ]);
+    }
+
+    function startsOrClearsPosttestTimer(changed) {
+      return changed.hasOnly(['waktu_mulai_posttest']) &&
+        (
+          request.resource.data.keys().hasAny(['waktu_mulai_posttest']) &&
+          request.resource.data.waktu_mulai_posttest is timestamp &&
+          resource.data.get('status_posttest', 'BELUM DIAMBIL') ==
+            'BELUM DIAMBIL' &&
+          isPosttestOpen()
+          ||
+          !request.resource.data.keys().hasAny(['waktu_mulai_posttest']) &&
+          resource.data.keys().hasAny(['waktu_mulai_posttest'])
+        );
+    }
+
+    function submitsPosttestAnswers(changed) {
+      return changed.hasOnly([
+          'jawaban_posttest',
+          'status_posttest',
+          'nilai_posttest',
+          'waktu_posttest',
+          'waktu_kirim_posttest',
+          'durasi_posttest',
+          'waktu_mulai_posttest',
+          'jumlah_soal_posttest',
+          'id_soal_posttest',
+          'durasi_ujian_posttest',
+          'jumlah_soal_ujian_posttest',
+          'id_soal_ujian_posttest'
+        ]) &&
+        resource.data.get('status_posttest', 'BELUM DIAMBIL') ==
+          'BELUM DIAMBIL' &&
+        isPosttestOpen() &&
+        !resource.data.keys().hasAny([
+          'jawaban_posttest',
+          'hasil_penilaian_posttest'
+        ]) &&
+        request.resource.data.jawaban_posttest is list &&
+        request.resource.data.jawaban_posttest.size() > 0 &&
+        request.resource.data.status_posttest == 'MENUNGGU PENILAIAN' &&
+        request.resource.data.nilai_posttest == null &&
+        request.resource.data.durasi_posttest is int &&
+        request.resource.data.durasi_posttest >= 0 &&
+        request.resource.data.waktu_posttest is timestamp &&
+        request.resource.data.waktu_kirim_posttest is timestamp &&
+        !request.resource.data.keys().hasAny(['waktu_mulai_posttest']);
+    }
+
+    function updatesOwnProgress(userId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return isSignedIn() &&
+        request.auth.uid == userId &&
+        resource.data.role == 'mahasiswa' &&
+        isActiveMember(resource.data) &&
+        onlyOwnProgressFields() &&
+        (
+          !changed.hasAny([
+            'jawaban_posttest',
+            'status_posttest',
+            'nilai_posttest',
+            'waktu_posttest',
+            'waktu_kirim_posttest',
+            'durasi_posttest'
+          ]) &&
+          (
+            !changed.hasAny(['waktu_mulai_posttest']) ||
+            startsOrClearsPosttestTimer(changed)
+          )
+          ||
+          initializesPosttestStatus(changed)
+          ||
+          submitsPosttestAnswers(changed)
+        );
+    }
+
+    function finalizesPendingPosttest(userId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let result = request.resource.data.get('hasil_penilaian_posttest', {});
+      return resource.data.role == 'mahasiswa' &&
+        isActiveMember(resource.data) &&
+        isReviewerForClass(resource.data.class_id, resource.data.class_code) &&
+        resource.data.status_posttest == 'MENUNGGU PENILAIAN' &&
+        resource.data.get('nilai_posttest', null) == null &&
+        !resource.data.keys().hasAny(['hasil_penilaian_posttest']) &&
+        changed.hasOnly([
+          'jawaban_posttest',
+          'nilai_posttest',
+          'status_posttest',
+          'waktu_penilaian_posttest',
+          'hasil_penilaian_posttest'
+        ]) &&
+        request.resource.data.status_posttest == 'SELESAI' &&
+        request.resource.data.nilai_posttest is int &&
+        request.resource.data.nilai_posttest >= 0 &&
+        request.resource.data.nilai_posttest <= 100 &&
+        request.resource.data.jawaban_posttest is list &&
+        request.resource.data.jawaban_posttest.size() ==
+          resource.data.jawaban_posttest.size() &&
+        result is map &&
+        result.keys().hasOnly([
+          'final',
+          'nilai_akhir',
+          'penilai_uid',
+          'penilai_nama',
+          'penilai_role',
+          'jumlah_pertanyaan',
+          'jumlah_diperiksa',
+          'jumlah_tanggapan',
+          'waktu_penilaian'
+        ]) &&
+        result.final == true &&
+        result.nilai_akhir == request.resource.data.nilai_posttest &&
+        result.penilai_uid == request.auth.uid &&
+        result.penilai_nama == currentProfile().nama &&
+        result.penilai_role == currentProfile().role &&
+        result.penilai_role in ['aslab', 'dosen'] &&
+        result.jumlah_pertanyaan == resource.data.jawaban_posttest.size() &&
+        result.jumlah_diperiksa == resource.data.jawaban_posttest.size() &&
+        result.jumlah_tanggapan is int &&
+        result.jumlah_tanggapan >= 0 &&
+        result.jumlah_tanggapan <= resource.data.jawaban_posttest.size() &&
+        request.resource.data.waktu_penilaian_posttest == request.time &&
+        result.waktu_penilaian == request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() &&
+        (
+          userId == request.auth.uid ||
+          canReadClass(resource.data.class_id, resource.data.class_code)
+        );
+      allow list: if canReadClass(
+        resource.data.class_id,
+        resource.data.class_code
+      );
+
+      allow create: if isSignedIn() &&
+        (
+          request.auth.uid == userId &&
+          request.resource.data.uid == userId &&
+          request.resource.data.role == 'mahasiswa' &&
+          request.resource.data.periode_mulai == request.time &&
+          request.resource.data.nama is string &&
+          request.resource.data.npm is string &&
+          request.resource.data.email is string &&
+          isActiveMember(request.resource.data) &&
+          clearsAcademicProgress(request.resource.data)
+          ||
+          isDosen() &&
+          request.resource.data.uid == userId &&
+          request.resource.data.role == 'aslab' &&
+          request.resource.data.periode_mulai == request.time &&
+          request.resource.data.class_id == activeClassId() &&
+          request.resource.data.class_code == activeClassCode() &&
+          request.resource.data.get('is_aktif', true) == true &&
+          request.resource.data.nama is string &&
+          request.resource.data.npm is string &&
+          request.resource.data.email is string &&
+          clearsAcademicProgress(request.resource.data)
+        );
+
+      allow update: if updatesOwnProgress(userId) ||
+        finalizesPendingPosttest(userId) ||
+        changesActiveRole(userId) ||
+        selfDowngradesAslab(userId) ||
+        deactivatesAslab() ||
+        reactivatesDisabledAslab(userId) ||
+        reactivatesAslab(userId) ||
+        reactivatesStudent(userId);
+
+      allow delete: if false;
+
+      match /riwayat_pretest/{recordId} {
+        allow read: if isSignedIn() &&
+          (request.auth.uid == userId || isDosen());
+      }
+
+      match /riwayat_posttest/{recordId} {
+        allow read: if isSignedIn() &&
+          (request.auth.uid == userId || isDosen());
+      }
+    }
+
+    match /class_settings/{document} {
+      allow read: if true;
+      allow create: if document == 'app' && isDosen();
+      allow update: if document == 'app' &&
+        isDosen() &&
+        (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'class_id',
+            'active_code'
+          ]) ||
+          rollsOverClassSettings()
+        );
+      allow delete: if false;
+    }
+
+    match /class_archives/{classId} {
+      allow read: if isDosen();
+      allow create: if isDosen() &&
+        request.resource.data.keys().hasOnly([
+          'class_id',
+          'class_code',
+          'next_class_id',
+          'next_class_code',
+          'archived_at',
+          'archived_by'
+        ]) &&
+        request.resource.data.class_id == classId &&
+        request.resource.data.class_code ==
+          get(classSettingsPath()).data.get('active_code', '') &&
+        request.resource.data.next_class_id ==
+          getAfter(classSettingsPath()).data.get('class_id', 'app') &&
+        request.resource.data.next_class_code ==
+          getAfter(classSettingsPath()).data.get('active_code', '') &&
+        request.resource.data.archived_by == request.auth.uid &&
+        request.resource.data.archived_at == request.time;
+      allow update, delete: if false;
+
+      match /members/{userId} {
+        allow read: if isDosen();
+        allow create: if (isDosen() || request.auth.uid == userId) &&
+          request.resource.data.keys().hasOnly([
+            'class_id',
+            'class_code',
+            'profile',
+            'rekap_pretest',
+            'rekap_postest',
+            'archived_at',
+            'archive_reason'
+          ]) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          exists(/databases/$(database)/documents/class_archives/$(classId)) &&
+          get(
+            /databases/$(database)/documents/class_archives/$(classId)
+          ).data.class_code == request.resource.data.class_code &&
+          request.resource.data.class_id == classId &&
+          request.resource.data.profile.class_id == classId &&
+          request.resource.data.profile.class_code ==
+            request.resource.data.class_code &&
+          request.resource.data.profile ==
+            get(
+              /databases/$(database)/documents/users/$(userId)
+            ).data &&
+          preservesRekapSnapshot(userId) &&
+          get(
+            /databases/$(database)/documents/users/$(userId)
+          ).data.class_id == classId &&
+          request.resource.data.profile.class_code ==
+            get(
+              /databases/$(database)/documents/users/$(userId)
+            ).data.class_code &&
+          request.resource.data.profile.role ==
+            get(
+              /databases/$(database)/documents/users/$(userId)
+            ).data.role &&
+          request.resource.data.archive_reason in [
+            'reactivated',
+            'reactivated_aslab'
+          ] &&
+          request.resource.data.archived_at == request.time;
+        allow update, delete: if false;
+
+        match /riwayat_pretest/{recordId} {
+          allow read: if isDosen();
+          allow create: if canArchiveHistoryRecord(
+            userId,
+            classId,
+            'riwayat_pretest',
+            recordId
+          );
+          allow update: if canArchiveHistoryRecord(
+              userId,
+              classId,
+              'riwayat_pretest',
+              recordId
+            ) &&
+            request.resource.data == resource.data;
+          allow delete: if false;
+        }
+
+        match /riwayat_posttest/{recordId} {
+          allow read: if isDosen();
+          allow create: if canArchiveHistoryRecord(
+            userId,
+            classId,
+            'riwayat_posttest',
+            recordId
+          );
+          allow update: if canArchiveHistoryRecord(
+              userId,
+              classId,
+              'riwayat_posttest',
+              recordId
+            ) &&
+            request.resource.data == resource.data;
+          allow delete: if false;
+        }
+      }
+    }
+
+    match /archived_users/{userId} {
+      allow read: if isDosen();
+      allow create, update, delete: if isDosen();
+    }
+
+    match /bank_soal/{document=**} {
+      allow read: if isDosen() || isActiveMember(currentProfile());
+      allow create, update, delete: if isAllowedToManageUjian();
+    }
+
+    match /modul_pembelajaran/{document} {
+      allow read: if isAllowedToReadModul();
+      allow create, update, delete: if isAllowedToManageModul();
+    }
+
+    match /soal_pretest/{document} {
+      allow read: if isDosen() || isActiveMember(currentProfile());
+      allow create, update, delete: if isAllowedToManageUjian();
+    }
+
+    match /soal_postest/{document} {
+      allow read: if isDosen() || isActiveMember(currentProfile());
+      allow create, update, delete: if isAllowedToManageUjian();
+    }
+
+    match /rekap_pretest/{userId} {
+      allow get: if isSignedIn() &&
+        (request.auth.uid == userId || isDosen());
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        currentProfile().role == 'mahasiswa' &&
+        isActiveMember(currentProfile()) &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.status == 'SELESAI' &&
+        request.resource.data.skor is int &&
+        request.resource.data.skor >= 0 &&
+        request.resource.data.skor <= 100 &&
+        request.resource.data.waktu_selesai == request.time;
+      allow delete: if canDeleteArchivedRekap(userId, 'rekap_pretest');
+    }
+
+    match /rekap_postest/{userId} {
+      allow get: if isSignedIn() &&
+        (request.auth.uid == userId || isDosen());
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        currentProfile().role == 'mahasiswa' &&
+        isActiveMember(currentProfile()) &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.status == 'SELESAI' &&
+        request.resource.data.skor is int &&
+        request.resource.data.skor >= 0 &&
+        request.resource.data.skor <= 100 &&
+        request.resource.data.waktu_selesai == request.time;
+      allow delete: if canDeleteArchivedRekap(userId, 'rekap_postest');
+    }
+  }
+}

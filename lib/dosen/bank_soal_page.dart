@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'dart:io';
-import 'package:flutter/foundation.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:excel/excel.dart' as excel_pkg;
+import '../excel_question_import.dart';
 
 class BankSoalPage extends StatefulWidget {
   const BankSoalPage({super.key});
@@ -20,7 +18,6 @@ class _BankSoalPageState extends State<BankSoalPage> {
   // Controller untuk Form Input Soal Baru
   final _formKey = GlobalKey<FormState>();
   final _pertanyaanController = TextEditingController();
-  final _bobotController = TextEditingController(text: '20');
   final List<TextEditingController> _opsiController =
       List.generate(4, (_) => TextEditingController());
   int _jawabanBenarIndex = 0; // 0=A, 1=B, 2=C, 3=D
@@ -29,32 +26,10 @@ class _BankSoalPageState extends State<BankSoalPage> {
   // Untuk Import Excel
   PlatformFile? _fileTerpilih;
   bool _isUploading = false;
+
   String _statusPesan = "";
   String _jenisImport = 'pretest'; // pretest atau posttest
 
-  // Helper: Konversi kunci dari Excel (A-D atau 0-3) ke indeks
-  int _konversiKunciKeIndeks(dynamic value) {
-    if (value == null) return 0;
-    String nilaiString = value.toString().trim().toUpperCase();
-    if (nilaiString == '0') return 0;
-    if (nilaiString == '1') return 1;
-    if (nilaiString == '2') return 2;
-    if (nilaiString == '3') return 3;
-    switch (nilaiString) {
-      case 'A':
-        return 0;
-      case 'B':
-        return 1;
-      case 'C':
-        return 2;
-      case 'D':
-        return 3;
-      default:
-        return 0;
-    }
-  }
-
-  // Fungsi memilih file Excel (.xlsx)
   Future<void> _pilihFileExcel() async {
     try {
       FilePickerResult? result = await FilePicker.pickFiles(
@@ -63,22 +38,24 @@ class _BankSoalPageState extends State<BankSoalPage> {
         withData: true,
       );
 
-      if (result != null) {
+      if (result != null && mounted) {
         setState(() {
           _fileTerpilih = result.files.first;
           _statusPesan = "File Excel siap diimport!";
         });
       }
-    } catch (e) {
-      setState(() {
-        _statusPesan = "❌ Gagal memilih file: $e";
-      });
+    } catch (error, stackTrace) {
+      debugPrint('Gagal memilih file Excel: $error\n$stackTrace');
+      if (mounted) {
+        setState(() {
+          _statusPesan = "❌ Gagal memilih file Excel.";
+        });
+      }
     }
   }
 
-  // Fungsi import Excel ke bank_soal/daftar_soal dengan field jenis_soal
   Future<void> _prosesImportExcel() async {
-    if (_fileTerpilih == null) return;
+    if (_fileTerpilih == null || _isUploading) return;
 
     setState(() {
       _isUploading = true;
@@ -86,129 +63,58 @@ class _BankSoalPageState extends State<BankSoalPage> {
     });
 
     try {
-      List<int> bytes;
-
-      if (kIsWeb) {
-        if (_fileTerpilih!.bytes == null) {
-          setState(() {
-            _isUploading = false;
-            _statusPesan =
-                "❌ Gagal: Data file tidak terbaca. Coba pilih file ulang.";
-          });
-          return;
-        }
-        bytes = _fileTerpilih!.bytes!;
-      } else {
-        if (_fileTerpilih!.path == null) {
-          setState(() {
-            _isUploading = false;
-            _statusPesan = "❌ Gagal: Path file tidak ditemukan.";
-          });
-          return;
-        }
-        bytes = File(_fileTerpilih!.path!).readAsBytesSync();
-      }
-
-      var excel = excel_pkg.Excel.decodeBytes(bytes);
-      String sheetName = excel.tables.keys.first;
-      var table = excel.tables[sheetName];
-
-      if (table == null || table.maxRows <= 1) {
-        throw "File Excel kosong atau format tidak sesuai.";
-      }
-
-      int jumlahSoalBerhasil = 0;
-      WriteBatch batch = FirebaseFirestore.instance.batch();
-
-      // Simpan pretest dan posttest pada paket yang dibaca masing-masing alur.
-      CollectionReference collectionTarget = FirebaseFirestore.instance
-          .collection('bank_soal')
-          .doc(_jenisImport == 'posttest'
-              ? 'paket_utama_posttest'
-              : 'paket_utama_pretest')
-          .collection('daftar_soal');
-
-      // Iterasi baris Excel
-      for (int i = 1; i < table.maxRows; i++) {
-        var row = table.rows[i];
-
-        final isPosttest = _jenisImport == 'posttest';
-        if ((!isPosttest && row.length < 7) || (isPosttest && row.length < 2)) {
-          continue;
-        }
-
-        // REVISI: cellNo dan nomorStr dihapus karena tidak terpakai (Menghilangkan Warning)
-        var cellSoal = row[1]?.value;
-        var cellA = isPosttest ? null : row[2]?.value;
-        var cellB = isPosttest ? null : row[3]?.value;
-        var cellC = isPosttest ? null : row[4]?.value;
-        var cellD = isPosttest ? null : row[5]?.value;
-        var cellKunci = isPosttest ? null : row[6]?.value;
-
-        String soalStr = cellSoal?.toString().trim() ?? "";
-
-        if (soalStr.isEmpty) {
-          continue;
-        }
-
-        DocumentReference docRef = collectionTarget.doc();
-
-        if (isPosttest) {
-          final bobot = num.tryParse(
-                  row.length > 2 ? row[2]?.value?.toString() ?? '' : '') ??
-              20;
-          batch.set(docRef, {
-            'pertanyaan': soalStr,
-            'tipe': 'essay',
-            'bobot': bobot,
-            'created_at': FieldValue.serverTimestamp(),
-          });
-        } else {
-          String opsiA = cellA?.toString().trim() ?? "";
-          String opsiB = cellB?.toString().trim() ?? "";
-          String opsiC = cellC?.toString().trim() ?? "";
-          String opsiD = cellD?.toString().trim() ?? "";
-          int jawabanBenarIndeks = _konversiKunciKeIndeks(cellKunci);
-
-          batch.set(docRef, {
-            'pertanyaan': soalStr,
-            'opsi': [opsiA, opsiB, opsiC, opsiD],
-            'jawaban_benar': jawabanBenarIndeks,
-            'jenis_soal': 'pretest',
-            'created_at': FieldValue.serverTimestamp(),
-          });
-        }
-
-        jumlahSoalBerhasil++;
-      }
-
-      if (jumlahSoalBerhasil > 0) {
-        await batch.commit();
-        setState(() {
-          _isUploading = false;
-          _fileTerpilih = null;
-          _statusPesan = "";
-        });
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                  '$jumlahSoalBerhasil soal $_jenisImport berhasil ditambahkan.'),
-              backgroundColor: Colors.green,
-            ),
-          );
-        }
-      } else {
-        setState(() {
-          _isUploading = false;
-          _statusPesan = "❌ Gagal: Tidak ada baris soal valid yang ditemukan.";
-        });
-      }
-    } catch (e) {
+      final bytes =
+          await ExcelQuestionImportService.readSelectedFile(_fileTerpilih!);
+      final importedCount = await ExcelQuestionImportService.importWorkbook(
+        firestore: FirebaseFirestore.instance,
+        bytes: bytes,
+        isPosttest: _jenisImport == 'posttest',
+      );
+      if (!mounted) return;
       setState(() {
-        _isUploading = false;
-        _statusPesan = "❌ Error: $e";
+        _fileTerpilih = null;
+        _statusPesan = '';
       });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '$importedCount soal $_jenisImport berhasil ditambahkan.',
+          ),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } catch (error, stackTrace) {
+      debugPrint('Gagal mengimpor soal $_jenisImport: $error\n$stackTrace');
+      if (mounted) {
+        setState(() {
+          _statusPesan =
+              '❌ ${ExcelQuestionImportService.messageForError(error)}';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _isUploading = false);
+    }
+  }
+
+  Future<void> _unduhTemplateExcel() async {
+    try {
+      final saved = await ExcelQuestionImportService.downloadTemplate(
+        isPosttest: _jenisImport == 'posttest',
+      );
+      if (mounted && saved) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Template Excel berhasil disimpan.')),
+        );
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Gagal mengunduh template Excel: $error\n$stackTrace');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Template tidak dapat disimpan. Coba lagi.'),
+          ),
+        );
+      }
     }
   }
 
@@ -295,21 +201,6 @@ class _BankSoalPageState extends State<BankSoalPage> {
                         setState(() => _jawabanBenarIndex = val!),
                   ),
                 ],
-                if (_jenisSoalPilihan == 'posttest')
-                  TextFormField(
-                    controller: _bobotController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Bobot Nilai',
-                      prefixIcon: Icon(Icons.score_outlined),
-                    ),
-                    validator: (value) {
-                      final bobot = num.tryParse(value?.trim() ?? '');
-                      return bobot == null || bobot <= 0
-                          ? 'Bobot harus berupa angka positif'
-                          : null;
-                    },
-                  ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
                   initialValue: _jenisSoalPilihan,
@@ -361,7 +252,6 @@ class _BankSoalPageState extends State<BankSoalPage> {
       };
       if (isPosttest) {
         data['tipe'] = 'essay';
-        data['bobot'] = num.parse(_bobotController.text.trim());
       } else {
         data['opsi'] = _opsiController.map((c) => c.text.trim()).toList();
         data['jawaban_benar'] = _jawabanBenarIndex;
@@ -387,7 +277,6 @@ class _BankSoalPageState extends State<BankSoalPage> {
         for (var c in _opsiController) {
           c.clear();
         }
-        _bobotController.text = '20';
         setState(() {
           _jenisSoalPilihan = 'pretest'; // Reset ke default
         });
@@ -447,7 +336,6 @@ class _BankSoalPageState extends State<BankSoalPage> {
     for (var c in _opsiController) {
       c.dispose();
     }
-    _bobotController.dispose();
     super.dispose();
   }
 
@@ -469,10 +357,12 @@ class _BankSoalPageState extends State<BankSoalPage> {
           // Tombol Import Excel
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 18.0, vertical: 12),
-            child: Row(
+            child: Column(
               children: [
-                Expanded(
-                  child: DropdownButtonFormField<String>(
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
                     initialValue: _jenisImport,
                     decoration: InputDecoration(
                       labelText: 'Tipe Import',
@@ -489,33 +379,43 @@ class _BankSoalPageState extends State<BankSoalPage> {
                           value: 'posttest', child: Text('Posttest')),
                     ],
                     onChanged: (val) => setState(() => _jenisImport = val!),
-                  ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF6B1D2F),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 12),
+                      ),
+                      onPressed: _isUploading ? null : _pilihFileExcel,
+                      icon: const Icon(Icons.upload_file),
+                      label: const Text('Pilih File'),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.green,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 12),
+                      ),
+                      onPressed: _isUploading ? null : _prosesImportExcel,
+                      icon: _isUploading
+                          ? const Icon(Icons.sync)
+                          : const Icon(Icons.check),
+                      label: Text(_isUploading ? 'Proses...' : 'Import'),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF6B1D2F),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: _isUploading ? null : _unduhTemplateExcel,
+                    icon: const Icon(Icons.download_rounded),
+                    label: const Text('Unduh Template'),
                   ),
-                  onPressed: _pilihFileExcel,
-                  icon: const Icon(Icons.upload_file),
-                  label: const Text('Pilih File'),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.green,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 12),
-                  ),
-                  onPressed: _isUploading ? null : _prosesImportExcel,
-                  icon: _isUploading
-                      ? const Icon(Icons.sync)
-                      : const Icon(Icons.check),
-                  label: Text(_isUploading ? 'Proses...' : 'Import'),
                 ),
               ],
             ),
@@ -702,14 +602,7 @@ class _BankSoalPageState extends State<BankSoalPage> {
                                   fontSize: 14),
                             ),
                             const SizedBox(height: 12),
-                            if (isEssay)
-                              Text(
-                                'Bobot: ${item['bobot'] ?? 20} poin',
-                                style: TextStyle(
-                                    color: Colors.orange.shade800,
-                                    fontWeight: FontWeight.w600),
-                              )
-                            else
+                            if (!isEssay)
                               ...List.generate(opsi.length, (aIndex) {
                                 bool isCorrect = aIndex == jawabanBenar;
 

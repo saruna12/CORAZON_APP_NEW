@@ -1,7 +1,9 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'kuis_posttest_page.dart';
 import 'pretest_repository.dart'; // ✅ Import repository
+import 'posttest_results_page.dart';
 
 class GerbangPosttestPage extends StatefulWidget {
   const GerbangPosttestPage({super.key});
@@ -33,16 +35,210 @@ class _GerbangPosttestPageState extends State<GerbangPosttestPage> {
         iconTheme: const IconThemeData(color: Colors.white),
         elevation: 0,
       ),
-      body: ValueListenableBuilder<bool>(
-        valueListenable: PretestRepository
-            .statusPosttestLive, // ✅ pakai notifier postest terpusat
-        builder: (context, isOpen, child) {
-          if (!isOpen) {
-            return _buildScreenTerkunci();
-          } else {
-            return _buildScreenSiapMulai(context);
-          }
-        },
+      body: _buildPosttestState(),
+    );
+  }
+
+  Widget _buildPosttestState() {
+    final userId = FirebaseAuth.instance.currentUser?.uid;
+    if (userId == null) {
+      return _buildScreenBelumLogin();
+    }
+
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance
+          .collection('users')
+          .doc(userId)
+          .snapshots(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return Center(
+            child: CircularProgressIndicator(color: maroonPrimary),
+          );
+        }
+        if (snapshot.hasError) {
+          return _buildStatusMessage(
+            icon: Icons.error_outline_rounded,
+            title: 'Status Posttest belum dapat dimuat',
+            message: 'Gagal memuat data: ${snapshot.error}',
+          );
+        }
+        if (!snapshot.hasData || !snapshot.data!.exists) {
+          return _buildStatusMessage(
+            icon: Icons.person_off_outlined,
+            title: 'Profil mahasiswa tidak ditemukan',
+            message: 'Silakan masuk kembali atau hubungi dosen.',
+          );
+        }
+
+        final data = snapshot.data!.data()!;
+        if (data['role'] != 'mahasiswa') {
+          return _buildStatusMessage(
+            icon: Icons.lock_outline_rounded,
+            title: 'Akses Posttest mahasiswa',
+            message: 'Halaman ini hanya tersedia untuk akun mahasiswa.',
+          );
+        }
+
+        final status = data['status_posttest']?.toString() ?? 'BELUM DIAMBIL';
+        final score = data['nilai_posttest'];
+        if (status == 'SELESAI' && score is num) {
+          return _buildScreenSelesai(context, score);
+        }
+
+        final rawAnswers = data['jawaban_posttest'];
+        final hasSubmittedAnswers = rawAnswers is List && rawAnswers.isNotEmpty;
+        if (status == 'MENUNGGU PENILAIAN' || hasSubmittedAnswers) {
+          return _buildScreenMenunggu();
+        }
+
+        return ValueListenableBuilder<bool>(
+          valueListenable: PretestRepository.statusPosttestLive,
+          builder: (context, isOpen, child) =>
+              isOpen ? _buildScreenSiapMulai(context) : _buildScreenTerkunci(),
+        );
+      },
+    );
+  }
+
+  Widget _buildScreenBelumLogin() {
+    return _buildStatusMessage(
+      icon: Icons.account_circle_outlined,
+      title: 'Sesi login berakhir',
+      message: 'Silakan masuk kembali untuk melanjutkan Posttest.',
+    );
+  }
+
+  Widget _buildScreenMenunggu() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: Colors.grey.shade200),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.hourglass_top_rounded,
+                    size: 48, color: maroonPrimary),
+                const SizedBox(height: 16),
+                const Text(
+                  'Menunggu Penilaian',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Jawaban Posttest berhasil dikumpulkan dan sedang menunggu pemeriksaan oleh asisten laboratorium atau dosen.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(height: 1.45, color: Colors.black54),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildScreenSelesai(BuildContext context, num score) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: Colors.grey.shade200),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.task_alt_rounded, size: 48, color: maroonPrimary),
+                const SizedBox(height: 14),
+                const Text(
+                  'Posttest Selesai',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Nilai Akhir',
+                  style: TextStyle(color: Colors.black54),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  score.toString(),
+                  style: TextStyle(
+                    color: maroonPrimary,
+                    fontSize: 42,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Jawaban Anda telah diperiksa oleh penilai.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.black54),
+                ),
+                const SizedBox(height: 20),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: maroonPrimary,
+                      minimumSize: const Size.fromHeight(48),
+                    ),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const PosttestResultsPage(),
+                      ),
+                    ),
+                    icon: const Icon(Icons.assignment_outlined),
+                    label: const Text('Lihat Hasil Penilaian'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStatusMessage({
+    required IconData icon,
+    required String title,
+    required String message,
+  }) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 44, color: maroonPrimary),
+            const SizedBox(height: 14),
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+            ),
+            const SizedBox(height: 6),
+            Text(message, textAlign: TextAlign.center),
+          ],
+        ),
       ),
     );
   }
@@ -109,10 +305,15 @@ class _GerbangPosttestPageState extends State<GerbangPosttestPage> {
               const SizedBox(height: 16),
               const Divider(),
               const SizedBox(height: 12),
-              _buildInfoRow(
-                  Icons.timer_rounded, 'Durasi Pengerjaan', '10 Menit'),
+              ValueListenableBuilder<int>(
+                valueListenable: PretestRepository.durasiPosttestLive,
+                builder: (context, durasi, child) => _buildInfoRow(
+                  Icons.timer_rounded,
+                  'Durasi Pengerjaan',
+                  _formatDurasi(durasi),
+                ),
+              ),
               const SizedBox(height: 8),
-              _buildInfoRow(Icons.quiz_rounded, 'Jumlah Soal', '5 Soal'),
               const SizedBox(height: 24),
               if (userId.isEmpty) ...[
                 Container(
@@ -174,6 +375,14 @@ class _GerbangPosttestPageState extends State<GerbangPosttestPage> {
         ),
       ),
     );
+  }
+
+  String _formatDurasi(int detik) {
+    final menit = detik ~/ 60;
+    final sisa = detik % 60;
+    if (menit == 0) return '$sisa Detik';
+    if (sisa == 0) return '$menit Menit';
+    return '$menit Menit $sisa Detik';
   }
 
   Widget _buildInfoRow(IconData icon, String label, String value) {

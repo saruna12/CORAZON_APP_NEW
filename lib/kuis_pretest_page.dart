@@ -28,7 +28,7 @@ class _KuisPretestPageState extends State<KuisPretestPage>
 
   // Logika Timer Kontrol
   Timer? _timer;
-  static const int _batasWaktuDetik = 30;
+  int _batasWaktuDetik = PretestRepository.durasiPretestDefaultDetik;
   int _waktuTersisa = 0;
   int _totalWaktuAwal = 0; // ✅ TAMBAHAN: untuk hitung durasi pengerjaan
   DateTime? _waktuMulai;
@@ -46,6 +46,27 @@ class _KuisPretestPageState extends State<KuisPretestPage>
   // 🎰 Membaca Bank Soal Baru secara Acak Dinamis
   void _muatSoalDanMulaiTimer() async {
     try {
+      final jumlahSoal =
+          await PretestRepository.ambilJumlahSoal(isPretest: true);
+      final durasiSoal =
+          await PretestRepository.ambilDurasiDetik(isPretest: true);
+      _batasWaktuDetik = durasiSoal;
+      final available = await PretestRepository.hitungSoalValidPretest();
+      if (jumlahSoal <= 0 || jumlahSoal > available) {
+        if (mounted) {
+          setState(() => _isLoading = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Konfigurasi Pretest tidak valid. Tersedia $available soal, '
+                'sedangkan dikonfigurasi $jumlahSoal soal.',
+              ),
+            ),
+          );
+        }
+        return;
+      }
+
       // Mengambil soal dari jalur sub-collection bank_soal paket_utama_pretest
       var querySnapshot = await FirebaseFirestore.instance
           .collection('bank_soal')
@@ -53,14 +74,35 @@ class _KuisPretestPageState extends State<KuisPretestPage>
           .collection('daftar_soal')
           .get();
 
-      var soalRaw = querySnapshot.docs;
+      var soalRaw = querySnapshot.docs.where((doc) {
+        final data = doc.data();
+        final pertanyaan = data['pertanyaan']?.toString().trim() ?? '';
+        final opsi = data['opsi'];
+        return pertanyaan.isNotEmpty &&
+            opsi is List &&
+            opsi.isNotEmpty &&
+            data['jawaban_benar'] is num;
+      }).toList();
 
       if (soalRaw.isNotEmpty) {
         List<DocumentSnapshot> listAcak = List.from(soalRaw);
-        listAcak.shuffle(); // 🎲 Acak soal di perangkat mahasiswa
+        final userSnapshot = await FirebaseFirestore.instance
+            .collection('users')
+            .doc(widget.userId)
+            .get();
+        final savedIds = userSnapshot.data()?['id_soal_ujian_pretest'];
+        if (savedIds is List && savedIds.isNotEmpty) {
+          final idMap = {for (final doc in soalRaw) doc.id: doc};
+          listAcak = [
+            for (final id in savedIds)
+              if (idMap[id.toString()] != null) idMap[id.toString()]!,
+          ];
+        } else {
+          listAcak.shuffle(); // 🎲 Acak soal di perangkat mahasiswa
+        }
 
         if (mounted) {
-          final soalTerpilih = listAcak.take(5).toList();
+          final soalTerpilih = listAcak.take(jumlahSoal).toList();
           _siapkanOpsiAcak(soalTerpilih);
           setState(() {
             _daftarSoal = soalTerpilih;
@@ -105,11 +147,20 @@ class _KuisPretestPageState extends State<KuisPretestPage>
     final snapshot = await userRef.get();
     final data = snapshot.data();
     final waktuTersimpan = data?['waktu_mulai_pretest'] as Timestamp?;
+    final durasiPercobaan = data?['durasi_ujian_pretest'];
+    if (waktuTersimpan != null && durasiPercobaan is num) {
+      _batasWaktuDetik = durasiPercobaan.toInt();
+    }
     final waktuMulai = waktuTersimpan?.toDate() ?? DateTime.now();
 
     if (waktuTersimpan == null) {
       await userRef.set({
         'waktu_mulai_pretest': Timestamp.fromDate(waktuMulai),
+        'durasi_ujian_pretest': _batasWaktuDetik,
+        'jumlah_soal_ujian_pretest': _daftarSoal.length,
+        'id_soal_ujian_pretest': [
+          for (final soal in _daftarSoal) soal.id,
+        ],
       }, SetOptions(merge: true));
     }
 
@@ -166,8 +217,8 @@ class _KuisPretestPageState extends State<KuisPretestPage>
       barrierDismissible: false,
       builder: (context) => AlertDialog(
         title: const Text('Waktu Habis'),
-        content: const Text(
-            'Waktu 30 detik telah habis. Jawaban tidak dihitung dan sesi ini tetap dianggap belum mengerjakan pretest.'),
+        content: Text(
+            'Waktu ${_formatWaktu(_batasWaktuDetik)} telah habis. Jawaban tidak dihitung dan sesi ini tetap dianggap belum mengerjakan pretest.'),
         actions: [
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: maroonPrimary),
@@ -218,6 +269,10 @@ class _KuisPretestPageState extends State<KuisPretestPage>
       nilai: totalNilai,
       status: statusHasil,
       durasiDetik: durasiDetik,
+      jumlahSoal: _daftarSoal.length,
+      idSoal: [
+        for (final soal in _daftarSoal) soal.id,
+      ],
     );
     if (!berhasilDisimpan) {
       _sedangMengirim = false;
@@ -441,7 +496,7 @@ class _KuisPretestPageState extends State<KuisPretestPage>
           backgroundColor: const Color(0xFFF9F6F6),
           appBar: AppBar(
             title: Text(
-                'PRETEST | SOAL ${_currentIndex + 1}/${_daftarSoal.length} | 30 DETIK',
+                'PRETEST | SOAL ${_currentIndex + 1}/${_daftarSoal.length} | ${_formatWaktu(_waktuTersisa)}',
                 style: const TextStyle(
                     fontWeight: FontWeight.bold,
                     color: Colors.white,
@@ -491,12 +546,29 @@ class _KuisPretestPageState extends State<KuisPretestPage>
                     padding: const EdgeInsets.all(16.0),
                     child: SizedBox(
                       width: double.infinity,
-                      child: Text(
-                        pertanyaan,
-                        style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                            color: textDark),
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        switchInCurve: Curves.easeOutCubic,
+                        transitionBuilder: (child, animation) => FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0, 0.04),
+                              end: Offset.zero,
+                            ).animate(animation),
+                            child: child,
+                          ),
+                        ),
+                        layoutBuilder: (currentChild, previousChildren) =>
+                            currentChild ?? const SizedBox.shrink(),
+                        child: Text(
+                          pertanyaan,
+                          key: ValueKey(_currentIndex),
+                          style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                              color: textDark),
+                        ),
                       ),
                     ),
                   ),
@@ -513,57 +585,66 @@ class _KuisPretestPageState extends State<KuisPretestPage>
                       bool isSelected =
                           _jawabanMahasiswa[_currentIndex] == index;
 
-                      return GestureDetector(
-                        onTap: () {
-                          setState(() {
-                            _jawabanMahasiswa[_currentIndex] =
-                                index; // Simpan indeks pilihan
-                          });
-                        },
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 10),
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: isSelected
-                                ? maroonPrimary.withAlpha(25)
-                                : Colors.white,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: isSelected
-                                  ? maroonPrimary
-                                  : Colors.grey.shade200,
-                              width: 1.5,
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        child: Material(
+                          color: Colors.transparent,
+                          borderRadius: BorderRadius.circular(12),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () {
+                              setState(() {
+                                _jawabanMahasiswa[_currentIndex] = index;
+                              });
+                            },
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 160),
+                              curve: Curves.easeOut,
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: isSelected
+                                    ? maroonPrimary.withAlpha(25)
+                                    : Colors.white,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: isSelected
+                                      ? maroonPrimary
+                                      : Colors.grey.shade200,
+                                  width: 1.5,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  CircleAvatar(
+                                    radius: 12,
+                                    backgroundColor: isSelected
+                                        ? maroonPrimary
+                                        : Colors.grey[300],
+                                    child: Text(
+                                      hurufAwalan,
+                                      style: TextStyle(
+                                          fontSize: 11,
+                                          color: isSelected
+                                              ? Colors.white
+                                              : textDark,
+                                          fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Text(
+                                      opsi[index],
+                                      style: TextStyle(
+                                          fontSize: 13,
+                                          color: textDark,
+                                          fontWeight: isSelected
+                                              ? FontWeight.bold
+                                              : FontWeight.normal),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          child: Row(
-                            children: [
-                              CircleAvatar(
-                                radius: 12,
-                                backgroundColor: isSelected
-                                    ? maroonPrimary
-                                    : Colors.grey[300],
-                                child: Text(
-                                  hurufAwalan,
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      color:
-                                          isSelected ? Colors.white : textDark,
-                                      fontWeight: FontWeight.bold),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  opsi[index],
-                                  style: TextStyle(
-                                      fontSize: 13,
-                                      color: textDark,
-                                      fontWeight: isSelected
-                                          ? FontWeight.bold
-                                          : FontWeight.normal),
-                                ),
-                              ),
-                            ],
                           ),
                         ),
                       );

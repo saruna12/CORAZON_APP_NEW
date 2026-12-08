@@ -2,9 +2,21 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/services.dart';
+import 'class_archive_repository.dart';
 
 class RegisterPage extends StatefulWidget {
-  const RegisterPage({super.key});
+  const RegisterPage({
+    super.key,
+    this.initialName = '',
+    this.initialIdentity = '',
+    this.initialEmail = '',
+    this.rejoinMessage,
+  });
+
+  final String initialName;
+  final String initialIdentity;
+  final String initialEmail;
+  final String? rejoinMessage;
 
   @override
   State<RegisterPage> createState() => _RegisterPageState();
@@ -17,6 +29,19 @@ class _RegisterPageState extends State<RegisterPage> {
   final TextEditingController _passwordController = TextEditingController();
   final TextEditingController _classCodeController = TextEditingController();
   bool _isLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController.text = widget.initialName;
+    _npmController.text = widget.initialIdentity;
+    _emailController.text = widget.initialEmail;
+    if (widget.rejoinMessage != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showSnackbar(widget.rejoinMessage!);
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -33,7 +58,7 @@ class _RegisterPageState extends State<RegisterPage> {
     String name = _nameController.text.trim();
     String npm = _npmController.text.trim();
     String email = _emailController.text.trim().toLowerCase();
-    String password = _passwordController.text.trim();
+    String password = _passwordController.text;
     String classCode = _classCodeController.text.trim();
 
     if (name.isEmpty ||
@@ -51,7 +76,7 @@ class _RegisterPageState extends State<RegisterPage> {
     }
 
     setState(() => _isLoading = true);
-    User? createdUser;
+    String? createdUid;
 
     try {
       final classSnapshot = await FirebaseFirestore.instance
@@ -70,68 +95,117 @@ class _RegisterPageState extends State<RegisterPage> {
         return;
       }
 
-      final classId = classData?['class_id']?.toString() ?? 'app';
-      // 1. Daftarkan akun di Firebase Authentication
-      UserCredential userCredential = await FirebaseAuth.instance
+      final userCredential = await FirebaseAuth.instance
           .createUserWithEmailAndPassword(email: email, password: password);
 
-      createdUser = userCredential.user;
-      String? uid = createdUser?.uid;
-
-      if (uid != null) {
-        // 2. Simpan data tambahan (Nama, NIM/NIP, Role) di Cloud Firestore
-        // Catatan: nilai NIM/NIP disimpan ke KEDUA field ('npm' dan 'nip')
-        // supaya, apapun role akun ini nanti (mahasiswa atau dosen, yang
-        // diubah manual lewat Firebase Console), datanya tetap terbaca
-        // dengan benar di kedua sisi (dosen_beranda_page.dart membaca
-        // field 'nip', sedangkan sisi mahasiswa membaca field 'npm').
-        await FirebaseFirestore.instance.collection('users').doc(uid).set({
-          'uid': uid,
-          'nama': name,
-          'npm': npm,
-          'nip': npm,
-          'email': email,
-          'role': 'mahasiswa',
-          'class_id': classId,
-          'class_code': activeCode,
-          'status_pretest': 'BELUM DIAMBIL',
-          'status_posttest': 'BELUM DIAMBIL',
-          'waktu_daftar': DateTime.now().toString(),
-        });
-
-        if (mounted) _showSuccessDialog(name, npm);
+      final uid = userCredential.user?.uid;
+      if (uid == null) {
+        throw const ClassArchiveException(
+          'Akun berhasil dibuat, tetapi UID tidak tersedia. Coba masuk kembali.',
+        );
       }
+      createdUid = uid;
+      await ClassArchiveRepository(FirebaseFirestore.instance)
+          .createStudentProfile(
+        uid: uid,
+        name: name,
+        identity: npm,
+        email: email,
+        requestedClassCode: classCode,
+      );
+
+      if (mounted) _showSuccessDialog();
     } on FirebaseAuthException catch (e) {
+      if (e.code == 'email-already-in-use') {
+        await _reactivateExistingAccount(
+          name: name,
+          npm: npm,
+          email: email,
+          password: password,
+          classCode: classCode,
+        );
+        return;
+      }
+
       String pesanError = 'Terjadi kesalahan.';
       if (e.code == 'weak-password') {
         pesanError = 'Password terlalu lemah (minimal 6 karakter).';
-      } else if (e.code == 'email-already-in-use') {
-        pesanError = 'Email ini sudah terdaftar.';
       } else if (e.code == 'invalid-email') {
         pesanError = 'Format email salah.';
       }
       _showSnackbar(pesanError);
     } on FirebaseException catch (e) {
-      if (createdUser != null) await _rollbackCreatedUser(createdUser);
+      if (createdUid != null) await FirebaseAuth.instance.signOut();
       if (e.code == 'permission-denied') {
         _showSnackbar(
-            'Registrasi gagal: Firebase tidak mengizinkan penyimpanan profil. Periksa aturan Firestore.');
+          createdUid == null
+              ? 'Registrasi gagal. Periksa akses kelas atau coba lagi.'
+              : 'Akun tetap tersimpan. Data profil belum tersimpan; coba daftar kembali dengan email dan password yang sama.',
+        );
       } else {
-        _showSnackbar('Registrasi gagal: ${e.message ?? e.code}');
+        _showSnackbar(
+          createdUid == null
+              ? 'Registrasi gagal. Periksa koneksi lalu coba lagi.'
+              : 'Akun tetap tersimpan. Data profil belum tersimpan; coba daftar kembali dengan email dan password yang sama.',
+        );
       }
     } catch (e) {
-      if (createdUser != null) await _rollbackCreatedUser(createdUser);
-      _showSnackbar('Gagal menyimpan data: $e');
+      if (createdUid != null) await FirebaseAuth.instance.signOut();
+      _showSnackbar(
+        createdUid != null
+            ? 'Akun tetap tersimpan. ${e is ClassArchiveException ? e.message : 'Data profil belum tersimpan; coba daftar kembali dengan email dan password yang sama.'}'
+            : e is ClassArchiveException
+                ? e.message
+                : 'Registrasi gagal. Periksa data dan coba lagi.',
+      );
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
-  Future<void> _rollbackCreatedUser(User user) async {
+  Future<void> _reactivateExistingAccount({
+    required String name,
+    required String npm,
+    required String email,
+    required String password,
+    required String classCode,
+  }) async {
+    UserCredential? credential;
     try {
-      await user.delete();
-    } catch (_) {
+      credential = await FirebaseAuth.instance.signInWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
+      final uid = credential.user?.uid;
+      if (uid == null) {
+        throw const ClassArchiveException(
+          'Akun lama tidak dapat dipulihkan. Hubungi dosen.',
+        );
+      }
+      await ClassArchiveRepository(FirebaseFirestore.instance)
+          .reactivateStudent(
+        uid: uid,
+        name: name,
+        identity: npm,
+        email: email,
+        requestedClassCode: classCode,
+      );
+      if (mounted) _showSuccessDialog();
+    } on FirebaseAuthException catch (error) {
       await FirebaseAuth.instance.signOut();
+      _showSnackbar(
+        error.code == 'wrong-password' || error.code == 'invalid-credential'
+            ? 'Email sudah terdaftar. Periksa kembali password.'
+            : 'Akun lama tidak dapat dipulihkan. Hubungi dosen.',
+      );
+    } catch (error, stackTrace) {
+      debugPrint('Gagal mengaktifkan kembali akun lama: $error\n$stackTrace');
+      await FirebaseAuth.instance.signOut();
+      _showSnackbar(
+        error is ClassArchiveException
+            ? error.message
+            : 'Akun lama tidak dapat dipulihkan. Hubungi dosen.',
+      );
     }
   }
 
@@ -139,16 +213,14 @@ class _RegisterPageState extends State<RegisterPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(pesan)));
   }
 
-  void _showSuccessDialog(String name, String npm) {
+  void _showSuccessDialog() {
     const maroonColor = Color(0xFF801A24);
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (BuildContext context) {
         return AlertDialog(
-          title: const Text('🎉 Registrasi Berhasil'),
-          content: Text(
-              'Akun atas nama $name dengan NIM/NIP $npm telah tersimpan di Firebase.'),
+          title: const Text('Registrasi berhasil.'),
           actions: [
             TextButton(
               onPressed: () {
@@ -171,151 +243,164 @@ class _RegisterPageState extends State<RegisterPage> {
 
     return Scaffold(
       backgroundColor: maroonColor,
-      body: Center(
-        child: SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24.0),
-            child: Container(
-              padding: const EdgeInsets.all(24.0),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(24.0),
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) => Center(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.symmetric(
+                horizontal: constraints.maxWidth < 380 ? 16 : 24,
+                vertical: 24,
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Center(
-                    child: Text(
-                      'CREATE ACCOUNT',
-                      style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                          color: maroonColor),
-                    ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: Container(
+                  padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(24),
                   ),
-                  const SizedBox(height: 20),
-                  const Text('Nama Lengkap',
-                      style: TextStyle(fontWeight: FontWeight.w500)),
-                  const SizedBox(height: 6),
-                  Container(
-                    decoration: BoxDecoration(
-                        color: const Color(0xFFE0E0E0),
-                        borderRadius: BorderRadius.circular(8.0)),
-                    child: TextField(
-                      controller: _nameController,
-                      decoration: const InputDecoration(
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 12)),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text('NIM / NIP',
-                      style: TextStyle(fontWeight: FontWeight.w500)),
-                  const SizedBox(height: 6),
-                  Container(
-                    decoration: BoxDecoration(
-                        color: const Color(0xFFE0E0E0),
-                        borderRadius: BorderRadius.circular(8.0)),
-                    child: TextField(
-                      controller: _npmController,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      decoration: const InputDecoration(
-                          border: InputBorder.none,
-                          hintText: 'Harus berupa angka',
-                          contentPadding: EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 12)),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text('Email',
-                      style: TextStyle(fontWeight: FontWeight.w500)),
-                  const SizedBox(height: 6),
-                  Container(
-                    decoration: BoxDecoration(
-                        color: const Color(0xFFE0E0E0),
-                        borderRadius: BorderRadius.circular(8.0)),
-                    child: TextField(
-                      controller: _emailController,
-                      decoration: const InputDecoration(
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 12)),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text('Password',
-                      style: TextStyle(fontWeight: FontWeight.w500)),
-                  const SizedBox(height: 6),
-                  Container(
-                    decoration: BoxDecoration(
-                        color: const Color(0xFFE0E0E0),
-                        borderRadius: BorderRadius.circular(8.0)),
-                    child: TextField(
-                      controller: _passwordController,
-                      obscureText: true,
-                      decoration: const InputDecoration(
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 12)),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text('Kode Kelas',
-                      style: TextStyle(fontWeight: FontWeight.w500)),
-                  const SizedBox(height: 6),
-                  Container(
-                    decoration: BoxDecoration(
-                        color: const Color(0xFFE0E0E0),
-                        borderRadius: BorderRadius.circular(8.0)),
-                    child: TextField(
-                      controller: _classCodeController,
-                      textCapitalization: TextCapitalization.characters,
-                      decoration: const InputDecoration(
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 12)),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 48,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: maroonColor,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8.0)),
-                      ),
-                      onPressed: _isLoading ? null : _prosesRegistrasi,
-                      child: _isLoading
-                          ? const CircularProgressIndicator(color: Colors.white)
-                          : const Text('REGISTER',
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Column(
+                          children: [
+                            Image.asset(
+                              'assets/images/logo.png',
+                              width: 64,
+                              height: 64,
+                              fit: BoxFit.contain,
+                            ),
+                            const SizedBox(height: 8),
+                            const Text(
+                              'CREATE ACCOUNT',
                               style: TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 16)),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Center(
-                    child: GestureDetector(
-                      onTap: () => Navigator.pop(context),
-                      child: const Text(
-                        "Already have an account? Sign In",
-                        style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: maroonColor),
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.bold,
+                                  color: maroonColor),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 20),
+                      const Text('Nama Lengkap',
+                          style: TextStyle(fontWeight: FontWeight.w500)),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _nameController,
+                        textInputAction: TextInputAction.next,
+                        decoration: _authInputDecoration(),
+                      ),
+                      const SizedBox(height: 16),
+                      const Text('NIM / NIP',
+                          style: TextStyle(fontWeight: FontWeight.w500)),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _npmController,
+                        keyboardType: TextInputType.number,
+                        textInputAction: TextInputAction.next,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly
+                        ],
+                        decoration: _authInputDecoration(
+                          hintText: 'Harus berupa angka',
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      const Text('Email',
+                          style: TextStyle(fontWeight: FontWeight.w500)),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _emailController,
+                        keyboardType: TextInputType.emailAddress,
+                        textInputAction: TextInputAction.next,
+                        decoration: _authInputDecoration(),
+                      ),
+                      const SizedBox(height: 16),
+                      const Text('Password',
+                          style: TextStyle(fontWeight: FontWeight.w500)),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _passwordController,
+                        obscureText: true,
+                        textInputAction: TextInputAction.next,
+                        decoration: _authInputDecoration(),
+                      ),
+                      const SizedBox(height: 16),
+                      const Text('Kode Kelas',
+                          style: TextStyle(fontWeight: FontWeight.w500)),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _classCodeController,
+                        textCapitalization: TextCapitalization.characters,
+                        textInputAction: TextInputAction.done,
+                        decoration: _authInputDecoration(),
+                      ),
+                      const SizedBox(height: 24),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 52,
+                        child: ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: maroonColor,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12)),
+                          ),
+                          onPressed: _isLoading ? null : _prosesRegistrasi,
+                          child: _isLoading
+                              ? const CircularProgressIndicator(
+                                  color: Colors.white)
+                              : const Text('REGISTER',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16)),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Center(
+                        child: TextButton(
+                          onPressed: () => Navigator.pop(context),
+                          style: TextButton.styleFrom(
+                            foregroundColor: maroonColor,
+                            minimumSize: const Size(48, 44),
+                          ),
+                          child: const Text(
+                            "Already have an account? Sign In",
+                            style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: maroonColor),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  InputDecoration _authInputDecoration({String? hintText}) {
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: BorderSide.none,
+    );
+    return InputDecoration(
+      filled: true,
+      fillColor: const Color(0xFFE0E0E0),
+      hintText: hintText,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      border: border,
+      enabledBorder: border,
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Color(0xFF801A24), width: 1.5),
       ),
     );
   }

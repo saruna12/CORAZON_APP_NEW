@@ -4,11 +4,15 @@ import 'package:flutter/material.dart';
 class MahasiswaBelumUjianPage extends StatelessWidget {
   final String jenisUjian;
   final String statusField;
+  final String classId;
+  final String classCode;
 
   const MahasiswaBelumUjianPage({
     super.key,
     required this.jenisUjian,
     required this.statusField,
+    required this.classId,
+    required this.classCode,
   });
 
   final Color maroonPrimary = const Color(0xFF6B1D2F);
@@ -19,7 +23,7 @@ class MahasiswaBelumUjianPage extends StatelessWidget {
       backgroundColor: const Color(0xFFF9F6F6),
       appBar: AppBar(
         title: Text(
-          'Belum Mengerjakan $jenisUjian',
+          'Belum Selesai $jenisUjian',
           style: const TextStyle(
               color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
         ),
@@ -31,6 +35,8 @@ class MahasiswaBelumUjianPage extends StatelessWidget {
             .collection('users')
             .where('role', isEqualTo: 'mahasiswa')
             .where('is_aktif', isEqualTo: true)
+            .where('class_id', isEqualTo: classId)
+            .where('class_code', isEqualTo: classCode)
             .snapshots(),
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
@@ -51,7 +57,7 @@ class MahasiswaBelumUjianPage extends StatelessWidget {
 
           if (belumMengerjakan.isEmpty) {
             return Center(
-              child: Text('Semua mahasiswa sudah mengerjakan $jenisUjian.'),
+              child: Text('Semua mahasiswa sudah menyelesaikan $jenisUjian.'),
             );
           }
 

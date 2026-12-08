@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'class_period_history.dart';
 
 // Halaman ini menampilkan RIWAYAT lengkap semua percobaan pretest & postest
 // mahasiswa dalam bentuk tabel: No, Jenis, Tanggal, Waktu Pengerjaan, Nilai, Status.
@@ -45,135 +46,181 @@ class RiwayatNilaiPage extends StatelessWidget {
       ),
       body: userId.isEmpty
           ? const Center(child: Text('Kamu belum login.'))
-          : StreamBuilder<QuerySnapshot>(
-              // Gabungkan dua sumber data tidak bisa langsung via satu query Firestore,
-              // jadi kita listen dua-duanya lalu digabung di client.
+          : StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
               stream: FirebaseFirestore.instance
                   .collection('users')
                   .doc(userId)
-                  .collection('riwayat_pretest')
-                  .orderBy('tanggal', descending: true)
                   .snapshots(),
-              builder: (context, pretestSnap) {
-                return StreamBuilder<QuerySnapshot>(
-                  stream: FirebaseFirestore.instance
-                      .collection('users')
-                      .doc(userId)
-                      .collection('riwayat_posttest')
+              builder: (context, profileSnapshot) {
+                if (profileSnapshot.connectionState ==
+                    ConnectionState.waiting) {
+                  return Center(
+                    child: CircularProgressIndicator(color: maroonPrimary),
+                  );
+                }
+                if (profileSnapshot.hasError ||
+                    !profileSnapshot.hasData ||
+                    !profileSnapshot.data!.exists) {
+                  return const Center(
+                    child: Text('Periode akademik belum dapat diverifikasi.'),
+                  );
+                }
+                final periodStart = classPeriodStartedAt(
+                  profileSnapshot.data!.data() ?? const {},
+                );
+                final userRef =
+                    FirebaseFirestore.instance.collection('users').doc(userId);
+                return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                  stream: userRef
+                      .collection('riwayat_pretest')
                       .orderBy('tanggal', descending: true)
                       .snapshots(),
-                  builder: (context, posttestSnap) {
-                    if (pretestSnap.connectionState ==
-                            ConnectionState.waiting ||
-                        posttestSnap.connectionState ==
-                            ConnectionState.waiting) {
-                      return Center(
-                          child:
-                              CircularProgressIndicator(color: maroonPrimary));
-                    }
+                  builder: (context, pretestSnap) {
+                    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                      stream: userRef
+                          .collection('riwayat_posttest')
+                          .orderBy('tanggal', descending: true)
+                          .snapshots(),
+                      builder: (context, posttestSnap) {
+                        if (pretestSnap.connectionState ==
+                                ConnectionState.waiting ||
+                            posttestSnap.connectionState ==
+                                ConnectionState.waiting) {
+                          return Center(
+                            child: CircularProgressIndicator(
+                              color: maroonPrimary,
+                            ),
+                          );
+                        }
 
-                    // Gabungkan semua riwayat jadi satu list dengan label jenis
-                    List<Map<String, dynamic>> gabungan = [];
+                        final gabungan = <Map<String, dynamic>>[];
+                        for (final document
+                            in pretestSnap.data?.docs ?? const []) {
+                          final data = document.data();
+                          if (!isHistoryInPeriod(data, startsAt: periodStart)) {
+                            continue;
+                          }
+                          gabungan.add({
+                            'jenis': 'Pretest',
+                            'tanggal': data['tanggal'] as Timestamp?,
+                            'nilai': data['nilai'] ?? 0,
+                            'status': data['status'] ?? '-',
+                            'durasi_detik': data['durasi_detik'] ?? 0,
+                          });
+                        }
+                        for (final document
+                            in posttestSnap.data?.docs ?? const []) {
+                          final data = document.data();
+                          if (!isHistoryInPeriod(data, startsAt: periodStart)) {
+                            continue;
+                          }
+                          gabungan.add({
+                            'jenis': 'Postest',
+                            'tanggal': data['tanggal'] as Timestamp?,
+                            'nilai': data['nilai'] ?? 0,
+                            'status': data['status'] ?? '-',
+                            'durasi_detik': data['durasi_detik'] ?? 0,
+                          });
+                        }
 
-                    if (pretestSnap.hasData) {
-                      for (var doc in pretestSnap.data!.docs) {
-                        final d = doc.data() as Map<String, dynamic>;
-                        gabungan.add({
-                          'jenis': 'Pretest',
-                          'tanggal': d['tanggal'] as Timestamp?,
-                          'nilai': d['nilai'] ?? 0,
-                          'status': d['status'] ?? '-',
-                          'durasi_detik': d['durasi_detik'] ?? 0,
+                        gabungan.sort((a, b) {
+                          final ta = a['tanggal'] as Timestamp?;
+                          final tb = b['tanggal'] as Timestamp?;
+                          if (ta == null || tb == null) return 0;
+                          return tb.compareTo(ta);
                         });
-                      }
-                    }
-                    if (posttestSnap.hasData) {
-                      for (var doc in posttestSnap.data!.docs) {
-                        final d = doc.data() as Map<String, dynamic>;
-                        gabungan.add({
-                          'jenis': 'Postest',
-                          'tanggal': d['tanggal'] as Timestamp?,
-                          'nilai': d['nilai'] ?? 0,
-                          'status': d['status'] ?? '-',
-                          'durasi_detik': d['durasi_detik'] ?? 0,
-                        });
-                      }
-                    }
 
-                    // Urutkan gabungan berdasarkan tanggal terbaru
-                    gabungan.sort((a, b) {
-                      final ta = a['tanggal'] as Timestamp?;
-                      final tb = b['tanggal'] as Timestamp?;
-                      if (ta == null || tb == null) return 0;
-                      return tb.compareTo(ta);
-                    });
-
-                    if (gabungan.isEmpty) {
-                      return Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(32.0),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.history_rounded,
-                                  size: 60, color: Colors.grey.shade400),
-                              const SizedBox(height: 16),
-                              const Text(
-                                'Belum ada riwayat pretest maupun postest.',
-                                style:
-                                    TextStyle(color: Colors.grey, fontSize: 14),
-                                textAlign: TextAlign.center,
+                        if (gabungan.isEmpty) {
+                          return Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(32),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.history_rounded,
+                                    size: 60,
+                                    color: Colors.grey.shade400,
+                                  ),
+                                  const SizedBox(height: 16),
+                                  const Text(
+                                    'Belum ada riwayat pretest maupun postest.',
+                                    style: TextStyle(
+                                      color: Colors.grey,
+                                      fontSize: 14,
+                                    ),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
-                        ),
-                      );
-                    }
+                            ),
+                          );
+                        }
 
-                    return SingleChildScrollView(
-                      padding: const EdgeInsets.all(16),
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: DataTable(
-                          headingRowColor:
-                              WidgetStateProperty.all(maroonPrimary),
-                          headingTextStyle: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12),
-                          dataTextStyle: const TextStyle(fontSize: 12),
-                          columns: const [
-                            DataColumn(label: Text('No')),
-                            DataColumn(label: Text('Jenis')),
-                            DataColumn(label: Text('Tanggal Mulai')),
-                            DataColumn(label: Text('Waktu Pengerjaan')),
-                            DataColumn(label: Text('Nilai')),
-                            DataColumn(label: Text('Status')),
-                          ],
-                          rows:
-                              List<DataRow>.generate(gabungan.length, (index) {
-                            final item = gabungan[index];
-                            final bool selesai = item['status'] == 'SELESAI';
-                            return DataRow(cells: [
-                              DataCell(Text('${index + 1}')),
-                              DataCell(Text(item['jenis'])),
-                              DataCell(Text(_formatTanggal(item['tanggal']))),
-                              DataCell(
-                                  Text(_formatDurasi(item['durasi_detik']))),
-                              DataCell(Text('${item['nilai']}',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold))),
-                              DataCell(Text(
-                                item['status'],
-                                style: TextStyle(
-                                  color: selesai ? Colors.green : Colors.grey,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              )),
-                            ]);
-                          }),
-                        ),
-                      ),
+                        return SingleChildScrollView(
+                          padding: const EdgeInsets.all(16),
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: DataTable(
+                              headingRowColor:
+                                  WidgetStateProperty.all(maroonPrimary),
+                              headingTextStyle: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                              dataTextStyle: const TextStyle(fontSize: 12),
+                              columns: const [
+                                DataColumn(label: Text('No')),
+                                DataColumn(label: Text('Jenis')),
+                                DataColumn(label: Text('Tanggal Mulai')),
+                                DataColumn(label: Text('Waktu Pengerjaan')),
+                                DataColumn(label: Text('Nilai')),
+                                DataColumn(label: Text('Status')),
+                              ],
+                              rows: List<DataRow>.generate(
+                                gabungan.length,
+                                (index) {
+                                  final item = gabungan[index];
+                                  final bool selesai =
+                                      item['status'] == 'SELESAI';
+                                  return DataRow(cells: [
+                                    DataCell(Text('${index + 1}')),
+                                    DataCell(Text(item['jenis'])),
+                                    DataCell(
+                                      Text(_formatTanggal(item['tanggal'])),
+                                    ),
+                                    DataCell(
+                                      Text(_formatDurasi(
+                                        item['durasi_detik'],
+                                      )),
+                                    ),
+                                    DataCell(
+                                      Text(
+                                        '${item['nilai']}',
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                    DataCell(
+                                      Text(
+                                        item['status'],
+                                        style: TextStyle(
+                                          color: selesai
+                                              ? Colors.green
+                                              : Colors.grey,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  ]);
+                                },
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                     );
                   },
                 );

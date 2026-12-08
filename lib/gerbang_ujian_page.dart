@@ -28,9 +28,7 @@ class _GerbangUjianPageState extends State<GerbangUjianPage> {
       backgroundColor: const Color(0xFFF9F6F6),
       appBar: AppBar(
         title: Text(
-          widget.isPretest
-              ? 'Pretest Syarat Masuk Lab'
-              : 'Posttest Pembelajaran',
+          widget.isPretest ? 'Pretest Pembelajaran' : 'Posttest Pembelajaran',
           style: const TextStyle(
               color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
         ),
@@ -139,7 +137,11 @@ class _GerbangUjianPageState extends State<GerbangUjianPage> {
                 },
               ),
               const SizedBox(height: 8),
-              _buildInfoRow(Icons.quiz_rounded, 'Jumlah Soal', '5 Soal'),
+              ValueListenableBuilder<int>(
+                valueListenable: PretestRepository.jumlahSoalPretestLive,
+                builder: (context, jumlah, child) => _buildInfoRow(
+                    Icons.quiz_rounded, 'Jumlah Soal', '$jumlah Soal'),
+              ),
               const SizedBox(height: 24),
               if (userId.isEmpty) ...[
                 Container(

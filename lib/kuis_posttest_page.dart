@@ -26,7 +26,7 @@ class _KuisPosttestPageState extends State<KuisPosttestPage>
   final List<TextEditingController> _jawabanEssay = [];
 
   Timer? _timer;
-  static const int _batasWaktuDetik = 10 * 60;
+  int _batasWaktuDetik = PretestRepository.durasiPosttestDefaultDetik;
   int _waktuTersisa = 0;
   int _totalWaktuAwal = 0; // ✅ TAMBAHAN: untuk hitung durasi pengerjaan
   DateTime? _waktuMulai;
@@ -44,6 +44,27 @@ class _KuisPosttestPageState extends State<KuisPosttestPage>
   // Soal posttest diambil dari bank soal posttest secara acak.
   void _muatSoalDanMulaiTimer() async {
     try {
+      final jumlahSoal =
+          await PretestRepository.ambilJumlahSoal(isPretest: false);
+      final durasiSoal =
+          await PretestRepository.ambilDurasiDetik(isPretest: false);
+      _batasWaktuDetik = durasiSoal;
+      final available = await PretestRepository.hitungSoalValidPosttest();
+      if (jumlahSoal <= 0 || jumlahSoal > available) {
+        if (mounted) {
+          setState(() => _isLoading = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Konfigurasi Posttest tidak valid. Tersedia $available soal, '
+                'sedangkan dikonfigurasi $jumlahSoal soal.',
+              ),
+            ),
+          );
+        }
+        return;
+      }
+
       var querySnapshot = await FirebaseFirestore.instance
           .collection('bank_soal')
           .doc('paket_utama_posttest')
@@ -53,12 +74,25 @@ class _KuisPosttestPageState extends State<KuisPosttestPage>
 
       var soalRaw = querySnapshot.docs;
 
-      if (soalRaw.length >= 5) {
+      if (soalRaw.length >= jumlahSoal) {
         List<DocumentSnapshot> listAcak = List.from(soalRaw);
-        listAcak.shuffle(); // Acak soal biar beda urutannya dari pretest
+        final userSnapshot = await FirebaseFirestore.instance
+            .collection('users')
+            .doc(widget.userId)
+            .get();
+        final savedIds = userSnapshot.data()?['id_soal_ujian_posttest'];
+        if (savedIds is List && savedIds.isNotEmpty) {
+          final idMap = {for (final doc in soalRaw) doc.id: doc};
+          listAcak = [
+            for (final id in savedIds)
+              if (idMap[id.toString()] != null) idMap[id.toString()]!,
+          ];
+        } else {
+          listAcak.shuffle();
+        }
 
         if (mounted) {
-          final soalTerpilih = listAcak.take(5).toList();
+          final soalTerpilih = listAcak.take(jumlahSoal).toList();
           _jawabanEssay
             ..clear()
             ..addAll(List.generate(
@@ -96,11 +130,20 @@ class _KuisPosttestPageState extends State<KuisPosttestPage>
     final snapshot = await userRef.get();
     final data = snapshot.data();
     final waktuTersimpan = data?['waktu_mulai_posttest'] as Timestamp?;
+    final durasiPercobaan = data?['durasi_ujian_posttest'];
+    if (waktuTersimpan != null && durasiPercobaan is num) {
+      _batasWaktuDetik = durasiPercobaan.toInt();
+    }
     final waktuMulai = waktuTersimpan?.toDate() ?? DateTime.now();
 
     if (waktuTersimpan == null) {
       await userRef.set({
         'waktu_mulai_posttest': Timestamp.fromDate(waktuMulai),
+        'durasi_ujian_posttest': _batasWaktuDetik,
+        'jumlah_soal_ujian_posttest': _daftarSoal.length,
+        'id_soal_ujian_posttest': [
+          for (final soal in _daftarSoal) soal.id,
+        ],
       }, SetOptions(merge: true));
     }
 
@@ -157,8 +200,8 @@ class _KuisPosttestPageState extends State<KuisPosttestPage>
       barrierDismissible: false,
       builder: (context) => AlertDialog(
         title: const Text('Waktu Habis'),
-        content: const Text(
-            'Waktu 10 menit telah habis. Jawaban tidak dihitung dan sesi ini tetap dianggap belum mengerjakan posttest.'),
+        content: Text(
+            'Waktu ${_formatWaktu(_batasWaktuDetik)} telah habis. Jawaban tidak dihitung dan sesi ini tetap dianggap belum mengerjakan posttest.'),
         actions: [
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: maroonPrimary),
@@ -190,7 +233,6 @@ class _KuisPosttestPageState extends State<KuisPosttestPage>
         'soal_id': _daftarSoal[index].id,
         'pertanyaan': data['pertanyaan']?.toString() ?? '',
         'jawaban_mahasiswa': _jawabanEssay[index].text.trim(),
-        'nilai': null,
         'catatan_penilai': null,
       };
     });
@@ -199,6 +241,7 @@ class _KuisPosttestPageState extends State<KuisPosttestPage>
       userId: widget.userId,
       jawaban: jawaban,
       durasiDetik: durasiDetik,
+      durasiUjianDetik: _batasWaktuDetik,
     );
     if (!berhasilDisimpan) {
       _sedangMengirim = false;
@@ -210,8 +253,6 @@ class _KuisPosttestPageState extends State<KuisPosttestPage>
       }
       return;
     }
-    await _hapusWaktuMulai();
-
     if (mounted) {
       showDialog(
         context: context,
@@ -345,7 +386,7 @@ class _KuisPosttestPageState extends State<KuisPosttestPage>
           backgroundColor: const Color(0xFFF9F6F6),
           appBar: AppBar(
             title: Text(
-                'POSTTEST | SOAL ${_currentIndex + 1}/${_daftarSoal.length} | 10 MENIT',
+                'POSTTEST | SOAL ${_currentIndex + 1}/${_daftarSoal.length} | ${_formatWaktu(_waktuTersisa)}',
                 style: const TextStyle(
                     fontWeight: FontWeight.bold,
                     color: Colors.white,
@@ -393,12 +434,29 @@ class _KuisPosttestPageState extends State<KuisPosttestPage>
                     padding: const EdgeInsets.all(16.0),
                     child: SizedBox(
                       width: double.infinity,
-                      child: Text(
-                        pertanyaan,
-                        style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                            color: textDark),
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        switchInCurve: Curves.easeOutCubic,
+                        transitionBuilder: (child, animation) => FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0, 0.04),
+                              end: Offset.zero,
+                            ).animate(animation),
+                            child: child,
+                          ),
+                        ),
+                        layoutBuilder: (currentChild, previousChildren) =>
+                            currentChild ?? const SizedBox.shrink(),
+                        child: Text(
+                          pertanyaan,
+                          key: ValueKey(_currentIndex),
+                          style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                              color: textDark),
+                        ),
                       ),
                     ),
                   ),

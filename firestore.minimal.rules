@@ -1,0 +1,57 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAllowedToManageUjian() {
+      return isSignedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid))
+          .data.role in ['dosen', 'aslab'];
+    }
+
+    function currentProfile() {
+      return get(
+        /databases/$(database)/documents/users/$(request.auth.uid)
+      ).data;
+    }
+
+    function isAllowedToReadModul() {
+      return isSignedIn() &&
+        currentProfile().role in ['mahasiswa', 'dosen', 'aslab'] &&
+        currentProfile().get('is_aktif', true) != false;
+    }
+
+    function isAllowedToManageModul() {
+      return isSignedIn() &&
+        currentProfile().role in ['dosen', 'aslab'] &&
+        currentProfile().get('is_aktif', true) != false;
+    }
+
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isSignedIn();
+    }
+
+    match /class_settings/{document} {
+      allow read: if true;
+      allow create, update, delete: if isAllowedToManageUjian();
+    }
+
+    match /archived_users/{userId} {
+      allow read, create, update, delete: if isAllowedToManageUjian();
+    }
+
+    match /bank_soal/{document=**} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAllowedToManageUjian();
+    }
+
+    match /modul_pembelajaran/{document} {
+      allow read: if isAllowedToReadModul();
+      allow create, update, delete: if isAllowedToManageModul();
+    }
+  }
+}

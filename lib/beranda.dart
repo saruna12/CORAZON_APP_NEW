@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'active_class_access.dart';
 import 'sign_in.dart';
 import 'dosen/modul_page.dart';
 import 'gerbang_ujian_page.dart';
 import 'gerbang_posttest_page.dart';
+import 'dosen/dashboard_profile_header.dart';
 
 class BerandaPage extends StatefulWidget {
   final String namaMahasiswa;
@@ -30,6 +33,13 @@ class _BerandaPageState extends State<BerandaPage> {
   bool isLoading = true;
   bool _checkingAuthorization = true;
   bool _isAuthorized = false;
+  bool _sessionExpired = false;
+  String _classId = '';
+  String _classCode = '';
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>?
+      _profileSubscription;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>?
+      _classSettingsSubscription;
 
   @override
   void initState() {
@@ -37,6 +47,13 @@ class _BerandaPageState extends State<BerandaPage> {
     namaTampil = widget.namaMahasiswa;
     npmTampil = widget.npmMahasiswa;
     _checkAuthorization();
+  }
+
+  @override
+  void dispose() {
+    _profileSubscription?.cancel();
+    _classSettingsSubscription?.cancel();
+    super.dispose();
   }
 
   Future<void> _checkAuthorization() async {
@@ -51,24 +68,34 @@ class _BerandaPageState extends State<BerandaPage> {
           .collection('users')
           .doc(user.uid)
           .get();
-      final role = snapshot.exists && snapshot.data() != null
-          ? (snapshot.data() as Map<String, dynamic>)['role']?.toString() ?? ''
-          : '';
-
-      if (role != 'mahasiswa') {
-        await FirebaseAuth.instance.signOut();
-        _redirectToSignIn();
+      final settingsSnapshot = await FirebaseFirestore.instance
+          .collection('class_settings')
+          .doc('app')
+          .get();
+      final profile = snapshot.data();
+      final settings = settingsSnapshot.data();
+      if (profile == null ||
+          !isActiveClassMember(
+            profile,
+            settings,
+            allowedRoles: const {'mahasiswa'},
+          )) {
+        await _expireSession();
         return;
       }
+      _classId = profile['class_id']?.toString().trim() ?? '';
+      _classCode = profile['class_code']?.toString().trim() ?? '';
 
       _listenDataMahasiswaDanNilai();
+      _listenActiveClass();
       if (mounted) {
         setState(() {
           _isAuthorized = true;
           _checkingAuthorization = false;
         });
       }
-    } catch (e) {
+    } catch (e, stackTrace) {
+      debugPrint('Gagal memverifikasi akses mahasiswa: $e\n$stackTrace');
       if (mounted) {
         setState(() {
           _checkingAuthorization = false;
@@ -78,6 +105,13 @@ class _BerandaPageState extends State<BerandaPage> {
       await FirebaseAuth.instance.signOut();
       _redirectToSignIn();
     }
+  }
+
+  Future<void> _expireSession() async {
+    if (_sessionExpired) return;
+    _sessionExpired = true;
+    await FirebaseAuth.instance.signOut();
+    _redirectToSignIn();
   }
 
   void _redirectToSignIn() {
@@ -91,21 +125,26 @@ class _BerandaPageState extends State<BerandaPage> {
   void _listenDataMahasiswaDanNilai() {
     User? currentUser = FirebaseAuth.instance.currentUser;
     if (currentUser != null) {
-      FirebaseFirestore.instance
+      _profileSubscription = FirebaseFirestore.instance
           .collection('users')
           .doc(currentUser.uid)
           .snapshots()
           .listen((userDoc) {
-        if (userDoc.exists && userDoc.data() != null) {
-          Map<String, dynamic> data = userDoc.data() as Map<String, dynamic>;
-          if (mounted) {
-            setState(() {
-              namaTampil = data['nama'] ?? widget.namaMahasiswa;
-              npmTampil = data['npm'] ?? widget.npmMahasiswa;
-
-              isLoading = false;
-            });
-          }
+        final data = userDoc.data();
+        if (data == null ||
+            data['role'] != 'mahasiswa' ||
+            data['is_aktif'] == false ||
+            data['class_id']?.toString().trim() != _classId ||
+            data['class_code']?.toString().trim() != _classCode) {
+          _expireSession();
+          return;
+        }
+        if (mounted) {
+          setState(() {
+            namaTampil = data['nama'] ?? widget.namaMahasiswa;
+            npmTampil = data['npm'] ?? widget.npmMahasiswa;
+            isLoading = false;
+          });
         }
       }, onError: (e) {
         debugPrint("Gagal mendengarkan data Firestore: $e");
@@ -114,6 +153,24 @@ class _BerandaPageState extends State<BerandaPage> {
     } else {
       if (mounted) setState(() => isLoading = false);
     }
+  }
+
+  void _listenActiveClass() {
+    _classSettingsSubscription = FirebaseFirestore.instance
+        .collection('class_settings')
+        .doc('app')
+        .snapshots()
+        .listen((settingsSnapshot) {
+      final settings = settingsSnapshot.data();
+      if (settings == null ||
+          settings['active'] == false ||
+          settings['class_id']?.toString().trim() != _classId ||
+          settings['active_code']?.toString().trim() != _classCode) {
+        _expireSession();
+      }
+    }, onError: (error) {
+      debugPrint('Gagal memantau kelas aktif: $error');
+    });
   }
 
   @override
@@ -135,323 +192,262 @@ class _BerandaPageState extends State<BerandaPage> {
 
     return Scaffold(
       backgroundColor: const Color(0xFFF9F6F6),
-      appBar: AppBar(
-        backgroundColor: maroonPrimary,
-        elevation: 0,
-        title: const Row(
-          children: [
-            Icon(Icons.favorite, color: Colors.white),
-            SizedBox(width: 8),
-            Text(
-              'CORAZON',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 1.2,
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.logout, color: Colors.white),
-            tooltip: 'Log Out',
-            onPressed: () async {
-              final navigator = Navigator.of(context);
-              await FirebaseAuth.instance.signOut();
-              navigator.pushReplacement(
-                MaterialPageRoute(builder: (context) => const SignInPage()),
-              );
-            },
-          ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16.0),
+      body: SafeArea(
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                CircleAvatar(
-                  radius: 24,
-                  backgroundColor: maroonPrimary,
-                  child: const Icon(
-                    Icons.person_outline,
-                    color: Colors.white,
-                    size: 26,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Halo, Selamat Datang Mahasiswa!',
-                        style: TextStyle(
-                          color: Colors.grey[600],
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      isLoading
-                          ? const SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(strokeWidth: 2))
-                          : Text(
-                              namaTampil,
-                              style: TextStyle(
-                                color: textDark,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 18,
-                              ),
-                            ),
-                      Text(
-                        'NPM: $npmTampil',
-                        style: TextStyle(
-                          color: maroonPrimary,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+            DashboardProfileHeader(
+              name: isLoading ? 'Memuat nama...' : namaTampil,
+              identity: 'NPM: $npmTampil',
+              categoryLabel: 'Mahasiswa',
+              categoryIcon: Icons.school_rounded,
+              onLogout: () async {
+                final navigator = Navigator.of(context);
+                await FirebaseAuth.instance.signOut();
+                navigator.pushReplacement(
+                  MaterialPageRoute(builder: (context) => const SignInPage()),
+                );
+              },
             ),
-            const SizedBox(height: 18),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [maroonPrimary, const Color(0xFF902A3F)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Row(
-                children: [
-                  Icon(Icons.auto_stories, color: Colors.white70, size: 20),
-                  SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      '“Siap mengeksplorasi visualisasi anatomi kardiovaskular hari ini?”',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontStyle: FontStyle.italic,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            Container(
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.03),
-                    blurRadius: 4,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: TextField(
-                onChanged: (value) {
-                  debugPrint("Mencari: $value");
-                },
-                decoration: InputDecoration(
-                  hintText: 'Cari modul atau materi...',
-                  hintStyle: TextStyle(color: Colors.grey[400], fontSize: 14),
-                  prefixIcon: Icon(Icons.search, color: maroonPrimary),
-                  border: InputBorder.none,
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: _buildCustomCard(
-                    title: 'VISUALISASI JANTUNG',
-                    rightWidget: Icon(Icons.threed_rotation,
-                        color: maroonPrimary, size: 24),
+            Expanded(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 920),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16.0),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        const SizedBox(height: 8),
-                        Text(
-                          'Eksplorasi Jantung AR',
-                          style:
-                              TextStyle(color: Colors.grey[700], fontSize: 11),
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: [maroonPrimary, const Color(0xFF902A3F)],
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                            ),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Row(
+                            children: [
+                              Icon(Icons.auto_stories,
+                                  color: Colors.white70, size: 20),
+                              SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  '“Siap mengeksplorasi visualisasi anatomi kardiovaskular hari ini?”',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12,
+                                    fontStyle: FontStyle.italic,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 16),
-                        _buildOutlineButton('Mulai AR', () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: const Text(
-                                  'Membuka Kamera Scan AR Anatomi Jantung...'),
-                              backgroundColor: maroonPrimary,
-                            ),
-                          );
-                        }),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _buildCustomCard(
-                    title: 'MODUL PEMBELAJARAN',
-                    rightWidget: Icon(Icons.menu_book_outlined,
-                        color: maroonPrimary, size: 24),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(Icons.book, color: maroonPrimary, size: 22),
-                            const SizedBox(width: 6),
-                            Expanded(
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final visualisasiCard = _buildCustomCard(
+                              title: 'VISUALISASI JANTUNG',
+                              rightWidget: Icon(Icons.threed_rotation,
+                                  color: maroonPrimary, size: 24),
                               child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
+                                  const SizedBox(height: 8),
                                   Text(
-                                    'Anatomi Jantung',
+                                    'Eksplorasi Jantung AR',
                                     style: TextStyle(
-                                      color: maroonPrimary,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 12,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                                        color: Colors.grey[700], fontSize: 11),
                                   ),
-                                  Text(
-                                    'Modul Utama',
-                                    style: TextStyle(
-                                        color: Colors.grey[700], fontSize: 10),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                                  const SizedBox(height: 16),
+                                  _buildOutlineButton('Mulai AR', () {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: const Text(
+                                            'Membuka Kamera Scan AR Anatomi Jantung...'),
+                                        backgroundColor: maroonPrimary,
+                                      ),
+                                    );
+                                  }),
+                                ],
+                              ),
+                            );
+                            final modulCard = _buildCustomCard(
+                              title: 'MODUL PEMBELAJARAN',
+                              rightWidget: Icon(Icons.menu_book_outlined,
+                                  color: maroonPrimary, size: 24),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(Icons.book,
+                                          color: maroonPrimary, size: 22),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              'Anatomi Jantung',
+                                              style: TextStyle(
+                                                color: maroonPrimary,
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                              ),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                            Text(
+                                              'Modul Utama',
+                                              style: TextStyle(
+                                                  color: Colors.grey[700],
+                                                  fontSize: 10),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 16),
+                                  _buildOutlineButton('Mulai Modul', () {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                          builder: (_) => const ModulPage()),
+                                    );
+                                  }),
+                                ],
+                              ),
+                            );
+
+                            if (constraints.maxWidth < 280) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  visualisasiCard,
+                                  const SizedBox(height: 12),
+                                  modulCard,
+                                ],
+                              );
+                            }
+
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(child: visualisasiCard),
+                                const SizedBox(width: 12),
+                                Expanded(child: modulCard),
+                              ],
+                            );
+                          },
+                        ),
+                        const SizedBox(height: 16),
+
+                        // 🚨 MODIFIKASI DISINI - KELOMPOK CARD PRETEST 🚨
+                        _buildCustomCard(
+                          title: 'PRETEST',
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(8),
+                                    decoration: BoxDecoration(
+                                      color: maroonPrimary,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: const Icon(
+                                        Icons.assignment_turned_in_outlined,
+                                        color: Colors.white,
+                                        size: 30),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  const Expanded(
+                                    child: Text(
+                                      "Pengukuran Kompetensi awal",
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 16,
+                                      ),
+                                    ),
                                   ),
                                 ],
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: 12),
+                              // ✅ FIX: Tombol selalu aktif (onPressed tidak dilempar null) agar bisa pindah ke GerbangUjianPage yang dinamis
+                              _buildElevatedButton(
+                                'Ambil Pretest',
+                                onPressed: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => const GerbangUjianPage(
+                                          isPretest: true),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 16),
-                        _buildOutlineButton('Mulai Modul', () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                                builder: (_) => const ModulPage()),
-                          );
-                        }),
+                        _buildCustomCard(
+                          title: 'POSTTEST',
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(8),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                          color: Colors.grey.shade300),
+                                    ),
+                                    child: Icon(Icons.emoji_events_outlined,
+                                        color: maroonPrimary, size: 30),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  const Expanded(
+                                    child: Text(
+                                      'Pengukuran Kompetensi Akhir',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 16,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              _buildElevatedButton(
+                                'Ambil Postest',
+                                onPressed: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          const GerbangPosttestPage(),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            // 🚨 MODIFIKASI DISINI - KELOMPOK CARD PRETEST 🚨
-            _buildCustomCard(
-              title: 'PRETEST',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: maroonPrimary,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Icon(Icons.assignment_turned_in_outlined,
-                            color: Colors.white, size: 30),
-                      ),
-                      const SizedBox(width: 12),
-                      const Expanded(
-                        child: Text(
-                          "Pengukuran Kompetensi awal",
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  // ✅ FIX: Tombol selalu aktif (onPressed tidak dilempar null) agar bisa pindah ke GerbangUjianPage yang dinamis
-                  _buildElevatedButton(
-                    'Ambil Pretest',
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) =>
-                              const GerbangUjianPage(isPretest: true),
-                        ),
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            _buildCustomCard(
-              title: 'POSTTEST',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.grey.shade300),
-                        ),
-                        child: Icon(Icons.emoji_events_outlined,
-                            color: maroonPrimary, size: 30),
-                      ),
-                      const SizedBox(width: 12),
-                      const Expanded(
-                        child: Text(
-                          'Pengukuran Kompetensi Akhir',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  _buildElevatedButton(
-                    'Ambil Postest',
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const GerbangPosttestPage(),
-                        ),
-                      );
-                    },
-                  ),
-                ],
               ),
             ),
           ],
@@ -470,14 +466,8 @@ class _BerandaPageState extends State<BerandaPage> {
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: maroonLight,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            blurRadius: 4,
-            offset: const Offset(0, 2),
-          )
-        ],
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.grey.shade200),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

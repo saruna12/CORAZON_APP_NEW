@@ -13,6 +13,14 @@ class PosttestPage extends StatefulWidget {
 class _PosttestPageState extends State<PosttestPage> {
   final Color maroonPrimary = const Color(0xFF6B1D2F);
 
+  String _formatDurasiPosttest(int detik) {
+    final menit = detik ~/ 60;
+    final sisa = detik % 60;
+    if (menit == 0) return 'Waktu pengerjaan adalah $sisa detik.';
+    if (sisa == 0) return 'Waktu pengerjaan adalah $menit menit.';
+    return 'Waktu pengerjaan adalah $menit menit $sisa detik.';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -55,10 +63,18 @@ class _PosttestPageState extends State<PosttestPage> {
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    "Kuis ini terdiri dari 5 soal acak yang dipilih langsung oleh sistem. Waktu pengerjaan adalah 10 menit.",
-                    style: TextStyle(fontSize: 14, color: Colors.grey.shade600),
-                    textAlign: TextAlign.center,
+                  ValueListenableBuilder<int>(
+                    valueListenable: PretestRepository.jumlahSoalPosttestLive,
+                    builder: (context, jumlah, child) =>
+                        ValueListenableBuilder<int>(
+                      valueListenable: PretestRepository.durasiPosttestLive,
+                      builder: (context, durasi, child) => Text(
+                        "Kuis ini terdiri dari $jumlah soal acak yang dipilih langsung oleh sistem. ${_formatDurasiPosttest(durasi)}",
+                        style: TextStyle(
+                            fontSize: 14, color: Colors.grey.shade600),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 8),
 

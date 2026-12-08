@@ -76,11 +76,15 @@ class _PretestPageState extends State<PretestPage> {
                         }
                       }
 
-                      return Text(
-                        "Kuis ini terdiri dari 5 soal acak yang dipilih langsung oleh sistem. $durasiText",
-                        style: TextStyle(
-                            fontSize: 14, color: Colors.grey.shade600),
-                        textAlign: TextAlign.center,
+                      return ValueListenableBuilder<int>(
+                        valueListenable:
+                            PretestRepository.jumlahSoalPretestLive,
+                        builder: (context, jumlah, child) => Text(
+                          "Kuis ini terdiri dari $jumlah soal acak yang dipilih langsung oleh sistem. $durasiText",
+                          style: TextStyle(
+                              fontSize: 14, color: Colors.grey.shade600),
+                          textAlign: TextAlign.center,
+                        ),
                       );
                     },
                   ),

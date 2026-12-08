@@ -1,5 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'excel_question_import.dart';
+import 'posttest_assessment_repository.dart';
+
+class PretestRepositoryException implements Exception {
+  final String message;
+  const PretestRepositoryException(this.message);
+  @override
+  String toString() => message;
+}
 
 class PretestRepository {
   // 📡 Pemantau Status Live Pretest & Posttest
@@ -13,6 +22,16 @@ class PretestRepository {
   static final ValueNotifier<String> kunciPosttestLive =
       ValueNotifier<String>("");
 
+  static final ValueNotifier<int> jumlahSoalPretestLive = ValueNotifier<int>(5);
+  static final ValueNotifier<int> jumlahSoalPosttestLive =
+      ValueNotifier<int>(5);
+  static const int durasiPretestDefaultDetik = 30;
+  static const int durasiPosttestDefaultDetik = 10 * 60;
+  static final ValueNotifier<int> durasiPretestLive =
+      ValueNotifier<int>(durasiPretestDefaultDetik);
+  static final ValueNotifier<int> durasiPosttestLive =
+      ValueNotifier<int>(durasiPosttestDefaultDetik);
+
   // ValueNotifier kompatibilitas lama
   static final ValueNotifier<bool> statusUjianLive = statusPretestLive;
 
@@ -20,24 +39,42 @@ class PretestRepository {
   static Future<bool> ubahStatusUjian(bool statusBaru,
       {String? kunciAkses}) async {
     try {
-      Map<String, dynamic> data = {
-        'is_aktif': statusBaru,
-        'updated_at': FieldValue.serverTimestamp(),
-      };
-      if (kunciAkses != null) {
-        data['kunci_akses'] = kunciAkses.trim();
-      }
+      final firestore = FirebaseFirestore.instance;
+      final ref = firestore.collection('bank_soal').doc('kontrol_pretest');
+      final available = statusBaru ? await hitungSoalValidPretest() : null;
+      await firestore.runTransaction((transaction) async {
+        final snapshot = await transaction.get(ref);
+        final data = snapshot.data();
+        final count = data?['jumlah_soal'] is num
+            ? (data!['jumlah_soal'] as num).toInt()
+            : 5;
+        if (statusBaru && available != null) {
+          if (count <= 0 || count > available) {
+            throw PretestRepositoryException(
+              'Konfigurasi tidak valid: tersedia $available soal, '
+              'sedangkan Pretest dikonfigurasi $count soal.',
+            );
+          }
+        }
 
-      await FirebaseFirestore.instance
-          .collection('bank_soal')
-          .doc('kontrol_pretest')
-          .set(data, SetOptions(merge: true));
+        final update = <String, dynamic>{
+          'is_aktif': statusBaru,
+          'jumlah_soal': count,
+          'durasi_detik': data?['durasi_detik'] is num
+              ? (data!['durasi_detik'] as num).toInt()
+              : durasiPretestDefaultDetik,
+          'updated_at': FieldValue.serverTimestamp(),
+        };
+        if (kunciAkses != null) update['kunci_akses'] = kunciAkses.trim();
+        transaction.set(ref, update, SetOptions(merge: true));
+      });
 
       statusPretestLive.value = statusBaru;
-      if (kunciAkses != null) {
-        kunciPretestLive.value = kunciAkses.trim();
-      }
+      if (kunciAkses != null) kunciPretestLive.value = kunciAkses.trim();
       return true;
+    } on PretestRepositoryException catch (e) {
+      debugPrint(e.message);
+      return false;
     } catch (e) {
       debugPrint("Gagal mengubah status akses ujian pretest: $e");
       return false;
@@ -48,24 +85,42 @@ class PretestRepository {
   static Future<bool> ubahStatusPosttest(bool statusBaru,
       {String? kunciAkses}) async {
     try {
-      Map<String, dynamic> data = {
-        'is_aktif': statusBaru,
-        'updated_at': FieldValue.serverTimestamp(),
-      };
-      if (kunciAkses != null) {
-        data['kunci_akses'] = kunciAkses.trim();
-      }
+      final firestore = FirebaseFirestore.instance;
+      final ref = firestore.collection('bank_soal').doc('kontrol_posttest');
+      final available = statusBaru ? await hitungSoalValidPosttest() : null;
+      await firestore.runTransaction((transaction) async {
+        final snapshot = await transaction.get(ref);
+        final data = snapshot.data();
+        final count = data?['jumlah_soal'] is num
+            ? (data!['jumlah_soal'] as num).toInt()
+            : 5;
+        if (statusBaru && available != null) {
+          if (count <= 0 || count > available) {
+            throw PretestRepositoryException(
+              'Konfigurasi tidak valid: tersedia $available soal, '
+              'sedangkan Posttest dikonfigurasi $count soal.',
+            );
+          }
+        }
 
-      await FirebaseFirestore.instance
-          .collection('bank_soal')
-          .doc('kontrol_posttest')
-          .set(data, SetOptions(merge: true));
+        final update = <String, dynamic>{
+          'is_aktif': statusBaru,
+          'jumlah_soal': count,
+          'durasi_detik': data?['durasi_detik'] is num
+              ? (data!['durasi_detik'] as num).toInt()
+              : durasiPosttestDefaultDetik,
+          'updated_at': FieldValue.serverTimestamp(),
+        };
+        if (kunciAkses != null) update['kunci_akses'] = kunciAkses.trim();
+        transaction.set(ref, update, SetOptions(merge: true));
+      });
 
       statusPosttestLive.value = statusBaru;
-      if (kunciAkses != null) {
-        kunciPosttestLive.value = kunciAkses.trim();
-      }
+      if (kunciAkses != null) kunciPosttestLive.value = kunciAkses.trim();
       return true;
+    } on PretestRepositoryException catch (e) {
+      debugPrint(e.message);
+      return false;
     } catch (e) {
       debugPrint("Gagal mengubah status akses ujian posttest: $e");
       return false;
@@ -84,6 +139,12 @@ class PretestRepository {
         var data = snapshot.data() as Map<String, dynamic>;
         statusPretestLive.value = data['is_aktif'] ?? false;
         kunciPretestLive.value = data['kunci_akses'] ?? "";
+        jumlahSoalPretestLive.value = data['jumlah_soal'] is num
+            ? (data['jumlah_soal'] as num).toInt()
+            : 5;
+        durasiPretestLive.value = data['durasi_detik'] is num
+            ? (data['durasi_detik'] as num).toInt()
+            : durasiPretestDefaultDetik;
       }
     });
 
@@ -97,8 +158,119 @@ class PretestRepository {
         var data = snapshot.data() as Map<String, dynamic>;
         statusPosttestLive.value = data['is_aktif'] ?? false;
         kunciPosttestLive.value = data['kunci_akses'] ?? "";
+        jumlahSoalPosttestLive.value = data['jumlah_soal'] is num
+            ? (data['jumlah_soal'] as num).toInt()
+            : 5;
+        durasiPosttestLive.value = data['durasi_detik'] is num
+            ? (data['durasi_detik'] as num).toInt()
+            : durasiPosttestDefaultDetik;
       }
     });
+  }
+
+  static Future<int> hitungSoalValidPretest() async {
+    final snapshot = await FirebaseFirestore.instance
+        .collection('bank_soal')
+        .doc('paket_utama_pretest')
+        .collection('daftar_soal')
+        .get();
+    return snapshot.docs.where((doc) {
+      final data = doc.data();
+      final pertanyaan = data['pertanyaan']?.toString().trim() ?? '';
+      final opsi = data['opsi'];
+      return pertanyaan.isNotEmpty &&
+          opsi is List &&
+          opsi.isNotEmpty &&
+          (data['jawaban_benar'] is num);
+    }).length;
+  }
+
+  static Future<int> hitungSoalValidPosttest() async {
+    final snapshot = await FirebaseFirestore.instance
+        .collection('bank_soal')
+        .doc('paket_utama_posttest')
+        .collection('daftar_soal')
+        .where('tipe', isEqualTo: 'essay')
+        .get();
+    return snapshot.docs.where((doc) {
+      final data = doc.data();
+      return data['pertanyaan']?.toString().trim().isNotEmpty == true;
+    }).length;
+  }
+
+  static Future<int> ambilJumlahSoal({required bool isPretest}) async {
+    final controlDoc = isPretest ? 'kontrol_pretest' : 'kontrol_posttest';
+    final snapshot = await FirebaseFirestore.instance
+        .collection('bank_soal')
+        .doc(controlDoc)
+        .get();
+    final value = snapshot.data()?['jumlah_soal'];
+    return value is num ? value.toInt() : 5;
+  }
+
+  static Future<int> ambilDurasiDetik({required bool isPretest}) async {
+    final controlDoc = isPretest ? 'kontrol_pretest' : 'kontrol_posttest';
+    final snapshot = await FirebaseFirestore.instance
+        .collection('bank_soal')
+        .doc(controlDoc)
+        .get();
+    final value = snapshot.data()?['durasi_detik'];
+    if (value is num && value.toInt() > 0) return value.toInt();
+    return isPretest ? durasiPretestDefaultDetik : durasiPosttestDefaultDetik;
+  }
+
+  static Future<String?> simpanJumlahSoal({
+    required bool isPretest,
+    required int jumlah,
+    int? durasiDetik,
+  }) async {
+    final firestore = FirebaseFirestore.instance;
+    final controlDoc = isPretest ? 'kontrol_pretest' : 'kontrol_posttest';
+    final available = isPretest
+        ? await hitungSoalValidPretest()
+        : await hitungSoalValidPosttest();
+    if (jumlah <= 0) return 'Jumlah soal harus berupa bilangan bulat positif.';
+    if (jumlah > available) {
+      return 'Jumlah soal melebihi bank soal. Tersedia $available soal valid.';
+    }
+    final finalDuration =
+        durasiDetik ?? await ambilDurasiDetik(isPretest: isPretest);
+    if (finalDuration <= 0) {
+      return 'Durasi pengerjaan harus lebih dari nol.';
+    }
+
+    final ref = firestore.collection('bank_soal').doc(controlDoc);
+    try {
+      await firestore.runTransaction((transaction) async {
+        final snapshot = await transaction.get(ref);
+        final isOpen = snapshot.data()?['is_aktif'] == true;
+        if (isOpen) {
+          throw const PretestRepositoryException(
+            'Pengaturan terkunci karena sesi ujian sedang dibuka.',
+          );
+        }
+        transaction.set(
+            ref,
+            {
+              'jumlah_soal': jumlah,
+              'durasi_detik': finalDuration,
+              'updated_at': FieldValue.serverTimestamp(),
+            },
+            SetOptions(merge: true));
+      });
+      if (isPretest) {
+        jumlahSoalPretestLive.value = jumlah;
+        durasiPretestLive.value = finalDuration;
+      } else {
+        jumlahSoalPosttestLive.value = jumlah;
+        durasiPosttestLive.value = finalDuration;
+      }
+      return null;
+    } on PretestRepositoryException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Pengaturan gagal disimpan. Periksa koneksi dan izin Firebase.';
+    }
   }
 
   // 3. ✅ FIX: Simpan nilai ke users/{uid} agar beranda bisa baca langsung
@@ -107,6 +279,8 @@ class PretestRepository {
     required int nilai,
     required String status,
     int? durasiDetik, // ✅ TAMBAHAN: durasi pengerjaan pretest (opsional)
+    int? jumlahSoal,
+    List<String>? idSoal,
   }) async {
     try {
       await FirebaseFirestore.instance.collection('users').doc(userId).set({
@@ -114,6 +288,8 @@ class PretestRepository {
         'status_pretest': status,
         'waktu_pretest': FieldValue.serverTimestamp(),
         if (durasiDetik != null) 'durasi_pretest': durasiDetik,
+        if (jumlahSoal != null) 'jumlah_soal_pretest': jumlahSoal,
+        if (idSoal != null) 'id_soal_pretest': idSoal,
       }, SetOptions(merge: true));
 
       debugPrint("Nilai pretest mahasiswa $userId berhasil direkam!");
@@ -151,20 +327,15 @@ class PretestRepository {
     required String userId,
     required List<Map<String, dynamic>> jawaban,
     required int durasiDetik,
+    int? durasiUjianDetik,
   }) async {
     try {
-      await FirebaseFirestore.instance.collection('users').doc(userId).set({
-        'jawaban_posttest': jawaban,
-        'jawaban': jawaban,
-        'status': 'MENUNGGU PENILAIAN',
-        'nilai_akhir': null,
-        'durasi_detik': durasiDetik,
-        'status_posttest': 'MENUNGGU PENILAIAN',
-        'nilai_posttest': null,
-        'waktu_posttest': FieldValue.serverTimestamp(),
-        'waktu_kirim_posttest': FieldValue.serverTimestamp(),
-        'durasi_posttest': durasiDetik,
-      }, SetOptions(merge: true));
+      await PosttestAssessmentRepository.submitStudentAnswers(
+        studentId: userId,
+        answers: jawaban,
+        durationSeconds: durasiDetik,
+        attemptDurationSeconds: durasiUjianDetik,
+      );
 
       debugPrint('Jawaban essay posttest mahasiswa $userId berhasil direkam!');
       return true;
@@ -176,70 +347,21 @@ class PretestRepository {
 
   // 5. Fungsi Import Excel Massal ke Firebase
   static Future<void> importMassalBankSoal(List<List<dynamic>> rows) async {
-    try {
-      final collectionRef = FirebaseFirestore.instance
-          .collection('bank_soal')
-          .doc('paket_utama_pretest')
-          .collection('daftar_soal');
-
-      for (var row in rows) {
-        if (row.isEmpty || row[0].toString().toLowerCase().contains('no')) {
-          continue;
-        }
-
-        if (row.length < 2 ||
-            row[1] == null ||
-            row[1].toString().trim().isEmpty) {
-          continue;
-        }
-
-        String pertanyaan = row[1].toString().trim();
-        String opsiA =
-            row.length > 2 && row[2] != null ? row[2].toString().trim() : '';
-        String opsiB =
-            row.length > 3 && row[3] != null ? row[3].toString().trim() : '';
-        String opsiC =
-            row.length > 4 && row[4] != null ? row[4].toString().trim() : '';
-        String opsiD =
-            row.length > 5 && row[5] != null ? row[5].toString().trim() : '';
-
-        String kunciHuruf = row.length > 6 && row[6] != null
-            ? row[6].toString().trim().toUpperCase()
-            : 'A';
-
-        int kunciAngka = 0;
-        switch (kunciHuruf) {
-          case 'A':
-            kunciAngka = 0;
-            break;
-          case 'B':
-            kunciAngka = 1;
-            break;
-          case 'C':
-            kunciAngka = 2;
-            break;
-          case 'D':
-            kunciAngka = 3;
-            break;
-          default:
-            kunciAngka = 0;
-        }
-
-        await collectionRef.add({
-          'pertanyaan': pertanyaan,
-          'opsi': [opsiA, opsiB, opsiC, opsiD],
-          'jawaban_benar': kunciAngka,
-          'created_at': FieldValue.serverTimestamp(),
-        });
-      }
-      debugPrint("Semua soal berhasil di-import massal ke Firebase!");
-    } catch (e) {
-      throw Exception(e.toString());
-    }
+    final questions = ExcelQuestionImportService.parsePretestRows(rows);
+    final importedCount = await ExcelQuestionImportService.saveQuestions(
+      firestore: FirebaseFirestore.instance,
+      packageId: 'paket_utama_pretest',
+      questions: questions,
+    );
+    debugPrint('$importedCount soal Pretest berhasil diimpor.');
   }
 
   // 6. Durasi tetap untuk satu sesi pretest.
   static Future<int> hitungDurasiPretestDetik() async {
-    return 30;
+    return ambilDurasiDetik(isPretest: true);
+  }
+
+  static Future<int> hitungDurasiPosttestDetik() async {
+    return ambilDurasiDetik(isPretest: false);
   }
 }
